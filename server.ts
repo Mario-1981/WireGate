@@ -16,6 +16,7 @@ import {
   generateSafeId,
   getConfigYamlState,
   hashPassword,
+  isInitialSetupRequired,
   isValidIpv6UlaCidr,
   loadDb,
   parseIpv6SubnetList,
@@ -218,14 +219,140 @@ async function startServer() {
     res.json({ status: 'ok', service: 'wiregate-control-plane' });
   });
 
-  // Public Auth Configuration for Login Screen
+  // Public Auth Configuration for Login Screen & First-Run Setup Wizard
   app.get('/api/auth/config', (_req, res) => {
     const db = loadDb();
     const adminUser = db.users.find((u) => u.uid === 'usr_default_admin');
     const showDefaultHint = Boolean(adminUser?.mustChangePassword);
     res.json({
       ...db.authConfig,
+      needsSetup: isInitialSetupRequired(db),
       showDefaultHint,
+    });
+  });
+
+  // First-Run Setup Wizard: Creates Initial Administrator Account (only allowed when no admin exists)
+  app.post('/api/auth/setup', (req, res) => {
+    const db = loadDb();
+    if (!isInitialSetupRequired(db)) {
+      res.status(409).json({
+        error: 'Die Ersteinrichtung wurde bereits abgeschlossen. Bitte melde dich regulär an.',
+      });
+      return;
+    }
+
+    const { username, displayName, email, password, endpoint, listenPort } = req.body as {
+      username?: string;
+      displayName?: string;
+      email?: string;
+      password?: string;
+      endpoint?: string;
+      listenPort?: number;
+    };
+
+    const cleanUsername = (username || '').trim();
+    const cleanDisplayName = (displayName || '').trim().slice(0, 100) || cleanUsername;
+    const rawEmail = (email || '').trim().toLowerCase();
+
+    if (cleanUsername.length < 3 || cleanUsername.length > 48 || !/^[a-zA-Z0-9._@-]+$/.test(cleanUsername)) {
+      res.status(400).json({
+        error:
+          'Bitte einen gültigen Admin-Benutzernamen angeben (3–48 Zeichen, nur Buchstaben, Ziffern sowie . _ @ -).',
+      });
+      return;
+    }
+
+    if (rawEmail && !rawEmail.includes('@')) {
+      res.status(400).json({ error: 'Bitte eine gültige E-Mail-Adresse eingeben oder das Feld leer lassen.' });
+      return;
+    }
+
+    const minPwLen = db.authConfig.localMinPasswordLength || 8;
+    if (!password || password.length < minPwLen) {
+      res.status(400).json({
+        error: `Das Admin-Passwort muss mindestens ${minPwLen} Zeichen lang sein.`,
+      });
+      return;
+    }
+
+    const cleanEmail =
+      rawEmail ||
+      (cleanUsername.includes('@')
+        ? cleanUsername.toLowerCase()
+        : `${cleanUsername.toLowerCase()}@wiregate.local`);
+
+    if (
+      db.users.some(
+        (u) =>
+          u.username.toLowerCase() === cleanUsername.toLowerCase() ||
+          u.email.toLowerCase() === cleanEmail
+      )
+    ) {
+      res.status(409).json({ error: 'Dieser Benutzername oder diese E-Mail existiert bereits.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const uid = generateSafeId('usr_admin');
+    const { salt, hash } = hashPassword(password);
+
+    const adminUser: StoredUser = {
+      uid,
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: cleanDisplayName,
+      role: 'admin',
+      status: 'active',
+      maxConnections: db.serverSettings.defaultConnectionLimit || 4,
+      ssoProvider: 'local',
+      passwordHash: hash,
+      passwordSalt: salt,
+      mustChangePassword: false,
+      lastLoginAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.users.unshift(adminUser);
+    db.authConfig.localAuthEnabled = true;
+    db.authConfig.updatedBy = uid;
+    db.authConfig.updatedAt = now;
+
+    let serverChanged = false;
+    if (typeof endpoint === 'string' && endpoint.trim()) {
+      db.serverSettings.endpoint = endpoint.trim().slice(0, 253);
+      serverChanged = true;
+    }
+    if (typeof listenPort === 'number' && Number.isFinite(listenPort) && listenPort >= 1 && listenPort <= 65535) {
+      db.serverSettings.listenPort = Math.round(listenPort);
+      serverChanged = true;
+    }
+    if (serverChanged) {
+      db.serverSettings.updatedBy = uid;
+      db.serverSettings.updatedAt = now;
+    }
+
+    appendAuditLog(
+      db,
+      uid,
+      cleanEmail,
+      'INITIAL_SETUP_COMPLETED',
+      uid,
+      `Ersteinrichtung abgeschlossen: Administrator "${cleanUsername}" angelegt${
+        serverChanged ? ` (Endpunkt: ${db.serverSettings.endpoint}:${db.serverSettings.listenPort})` : ''
+      }`
+    );
+    saveDb(db);
+    if (serverChanged) {
+      void syncWireGuardRuntime(db, { fullRestart: true });
+    }
+
+    const token = signSessionToken(uid, db.sessionSecret);
+    setSessionCookie(res, token);
+    res.status(201).json({
+      token,
+      user: toPublicUser(db, adminUser),
+      serverSettings: db.serverSettings,
     });
   });
 
@@ -239,9 +366,15 @@ async function startServer() {
     });
   });
 
-  // Local Login (accepts username "admin" or email)
+  // Local Login (accepts username or email)
   app.post('/api/auth/local/login', (req, res) => {
     const db = loadDb();
+    if (isInitialSetupRequired(db)) {
+      res.status(403).json({
+        error: 'Bitte lege zuerst über den Einrichtungsassistenten ein Administrator-Konto an.',
+      });
+      return;
+    }
     if (!db.authConfig.localAuthEnabled) {
       res.status(403).json({ error: 'Die lokale Anmeldung ist deaktiviert.' });
       return;
@@ -288,6 +421,10 @@ async function startServer() {
   // Local Self-Registration (only when enabled by Admin)
   app.post('/api/auth/local/register', (req, res) => {
     const db = loadDb();
+    if (isInitialSetupRequired(db)) {
+      res.status(403).json({ error: 'Bitte schließe zuerst die Ersteinrichtung ab.' });
+      return;
+    }
     if (!db.authConfig.localAuthEnabled || !db.authConfig.localSelfRegisterEnabled) {
       res.status(403).json({ error: 'Selbstregistrierung ist nicht aktiviert.' });
       return;
@@ -403,6 +540,12 @@ async function startServer() {
   app.post('/api/auth/sso/google', async (req, res) => {
     try {
       const db = loadDb();
+      if (isInitialSetupRequired(db)) {
+        res.status(403).json({
+          error: 'Bitte schließe zuerst die Ersteinrichtung über den Einrichtungsassistenten ab.',
+        });
+        return;
+      }
       const { idToken } = req.body as { idToken?: string };
       if (!idToken) {
         res.status(400).json({ error: 'Firebase ID-Token fehlt.' });

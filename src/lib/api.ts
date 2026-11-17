@@ -73,6 +73,30 @@ export async function fetchAuthConfig(): Promise<AuthPublicConfig> {
   return apiRequest<AuthPublicConfig>('/api/auth/config');
 }
 
+export async function completeInitialSetup(payload: {
+  username: string;
+  displayName?: string;
+  email?: string;
+  password: string;
+  endpoint?: string;
+  listenPort?: number;
+}): Promise<{
+  token: string;
+  user: UserProfile;
+  serverSettings: ServerSettings;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    user: UserProfile;
+    serverSettings: ServerSettings;
+  }>('/api/auth/setup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setStoredToken(res.token);
+  return res;
+}
+
 export async function fetchSession(): Promise<{
   user: UserProfile;
   serverSettings: ServerSettings;

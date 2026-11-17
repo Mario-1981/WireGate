@@ -104,6 +104,7 @@ export interface AuthPublicConfig {
   localAuthEnabled: boolean;
   localSelfRegisterEnabled: boolean;
   localMinPasswordLength: number;
+  needsSetup?: boolean;
   showDefaultHint?: boolean;
   updatedBy: string;
   updatedAt: string;

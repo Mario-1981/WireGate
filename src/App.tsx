@@ -28,6 +28,7 @@ import {
   adminUpdateServer,
   adminUpdateUser,
   changeOwnPassword,
+  completeInitialSetup,
   createClient,
   deleteClient,
   fetchAuthConfig,
@@ -42,6 +43,7 @@ import {
   updateClient,
 } from './lib/api';
 import { LoginScreen } from './components/LoginScreen';
+import { SetupWizard } from './components/SetupWizard';
 import { ClientsView } from './components/ClientsView';
 import {
   ClientConfigModal,
@@ -95,7 +97,8 @@ const FALLBACK_AUTH_CONFIG: AuthPublicConfig = {
   localAuthEnabled: true,
   localSelfRegisterEnabled: false,
   localMinPasswordLength: 8,
-  showDefaultHint: true,
+  needsSetup: false,
+  showDefaultHint: false,
   updatedBy: 'system',
   updatedAt: '',
 };
@@ -223,6 +226,22 @@ export default function App() {
       setActiveView('my-clients');
     }
   }, [currentUser, activeView]);
+
+  const handleInitialSetup = async (payload: {
+    username: string;
+    displayName?: string;
+    email?: string;
+    password: string;
+    endpoint?: string;
+    listenPort?: number;
+  }) => {
+    setAuthError(null);
+    const res = await completeInitialSetup(payload);
+    setAuthConfig((prev) => ({ ...prev, needsSetup: false, showDefaultHint: false }));
+    setCurrentUser(res.user);
+    setServerSettings(res.serverSettings);
+    await loadWorkspaceData(res.user);
+  };
 
   const handleLocalLogin = async (identifier: string, password: string) => {
     setAuthError(null);
@@ -375,6 +394,15 @@ export default function App() {
   }
 
   if (!currentUser) {
+    if (authConfig.needsSetup) {
+      return (
+        <SetupWizard
+          authConfig={authConfig}
+          server={serverSettings}
+          onComplete={handleInitialSetup}
+        />
+      );
+    }
     return (
       <LoginScreen
         authConfig={authConfig}

@@ -99,15 +99,13 @@ Für WireGuard und IPv6/NAT66 benötigt der Container folgende bereits vorkonfig
 
 ---
 
-## Erste Anmeldung & Sicherheitshinweis
+## Ersteinrichtung (Einrichtungsassistent beim ersten Start)
 
-Nach dem ersten Start ist **nur die lokale Anmeldung** aktiv, damit keine vorherige SSO-Konfiguration erforderlich ist.
+Beim allerersten Start existiert **kein festes Standardpasswort**. Stattdessen öffnet sich unter `http://<SERVER-IP>:3000` automatisch der **Einrichtungsassistent**:
 
-- **URL:** `http://<SERVER-IP>:3000`
-- **Standard-Benutzer:** `admin` *(alternativ `admin@wiregate.local`)*
-- **Standard-Passwort:** `Admin!2026`
-
-> **Wichtig:** Nach dem ersten Login erscheint ein Hinweis zum Passwortwechsel (`mustChangePassword`). Bitte ändere das Passwort direkt über die Weboberfläche und setze in der `Server`-Konfiguration den öffentlichen **Endpoint** (z. B. `vpn.deine-domain.de`), damit generierte Client-Configs und QR-Codes die richtige Serveradresse enthalten.
+1. **Admin-Benutzername** (z. B. `admin` oder individueller Name) und **Admin-Passwort** festlegen.
+2. Optional **Anzeigename**, **E-Mail-Adresse** sowie den öffentlichen **WireGuard-Endpoint** (z. B. `vpn.deine-domain.de`) und UDP-Port prüfen/anpassen.
+3. Nach dem Speichern wird das Administrator-Konto angelegt (`POST /api/auth/setup`) und du bist direkt im Dashboard angemeldet. Der Assistent wird danach automatisch deaktiviert.
 
 ---
 
@@ -193,6 +191,7 @@ Die komplette Auth- und Server-Konfiguration liegt unter `./data/wiregate.yaml` 
 
 ```yaml
 recovery:
+  resetToSetup: false
   resetAdminToDefault: false
 auth:
   localAuthEnabled: true
@@ -232,17 +231,16 @@ Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-P
    ```bash
    nano ./data/wiregate.yaml
    ```
-2. Im Abschnitt `recovery:` den Wert auf `true` setzen:
+2. Im Abschnitt `recovery:` entweder `resetToSetup: true` setzen (öffnet den Einrichtungsassistenten erneut, bestehende Clients bleiben erhalten) oder `resetAdminToDefault: true` (Notfall-Admin `admin` / `Admin!2026`):
    ```yaml
    recovery:
-     resetAdminToDefault: true
+     resetToSetup: true
    ```
 3. Datei speichern und das Webinterface im Browser aufrufen/neu laden.
 
 **Was passiert automatisch?**
-- Der Standard-Admin wird auf **`admin` / `Admin!2026`** zurückgesetzt und entsperrt.
-- `auth.localAuthEnabled` wird auf `true` gesetzt.
-- `recovery.resetAdminToDefault` wird anschließend automatisch wieder auf `false` zurückgesetzt und ein Audit-Log-Eintrag (`ADMIN_RESET_FROM_YAML`) erstellt.
+- Bei `resetToSetup: true` werden Admin-Rollen zurückgesetzt, `auth.localAuthEnabled` aktiviert und der Einrichtungsassistent erscheint wieder im Browser, sodass du einen neuen Admin-Benutzernamen samt Passwort vergeben kannst.
+- Das Flag wird anschließend automatisch wieder auf `false` zurückgesetzt und ein Audit-Log-Eintrag erstellt.
 
 ---
 

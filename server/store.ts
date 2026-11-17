@@ -433,8 +433,6 @@ export function buildNatHooks(params: {
 function createInitialDatabase(): WireGateDatabase {
   const now = new Date().toISOString();
   const serverKeys = generateKeypair();
-  const adminPassword = hashPassword('Admin!2026');
-  const adminUid = 'usr_default_admin';
 
   const defaultIpv4Cidr = '10.8.0.0/24';
   const defaultIpv6Cidr = 'fd00:8::/64';
@@ -451,24 +449,7 @@ function createInitialDatabase(): WireGateDatabase {
 
   return {
     sessionSecret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
-    users: [
-      {
-        uid: adminUid,
-        username: 'admin',
-        email: 'admin@wiregate.local',
-        displayName: 'Administrator',
-        role: 'admin',
-        status: 'active',
-        maxConnections: 4,
-        ssoProvider: 'local',
-        passwordHash: adminPassword.hash,
-        passwordSalt: adminPassword.salt,
-        mustChangePassword: true,
-        lastLoginAt: now,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ],
+    users: [],
     invites: [],
     clients: [],
     auditLogs: [
@@ -479,7 +460,7 @@ function createInitialDatabase(): WireGateDatabase {
         action: 'SERVER_INITIALIZED',
         target: 'wiregate',
         detail:
-          'Standard-Admin (admin) und Dual-Stack WireGuard-Server (IPv6 ULA fd00:8::/64 + NAT66, Standardlimit 4) initialisiert',
+          'WireGate initialisiert – Ersteinrichtung (Admin-Konto) über Einrichtungsassistent ausstehend',
         createdAt: now,
       },
     ],
@@ -501,7 +482,7 @@ function createInitialDatabase(): WireGateDatabase {
       defaultConnectionLimit: 4,
       ssoAllowedDomains: '',
       ssoAutoProvision: true,
-      updatedBy: adminUid,
+      updatedBy: 'system',
       updatedAt: now,
     },
     serverSecrets: {
@@ -509,7 +490,7 @@ function createInitialDatabase(): WireGateDatabase {
       postUp: hooks.postUp,
       postDown: hooks.postDown,
       ssoClientSecret: '',
-      updatedBy: adminUid,
+      updatedBy: 'system',
       updatedAt: now,
     },
     authConfig: {
@@ -522,7 +503,7 @@ function createInitialDatabase(): WireGateDatabase {
       localAuthEnabled: true,
       localSelfRegisterEnabled: false,
       localMinPasswordLength: 8,
-      updatedBy: adminUid,
+      updatedBy: 'system',
       updatedAt: now,
     },
     ipPool: {
@@ -533,8 +514,13 @@ function createInitialDatabase(): WireGateDatabase {
   };
 }
 
+export function isInitialSetupRequired(db: WireGateDatabase): boolean {
+  return !db.users.some((u) => u.role === 'admin');
+}
+
 export interface WireGateYamlConfig {
   recovery?: {
+    resetToSetup?: boolean;
     resetAdminToDefault?: boolean;
   };
   auth?: {
@@ -578,6 +564,7 @@ let lastWrittenYamlContent = '';
 export function renderWireGateYaml(db: WireGateDatabase): string {
   const payload = {
     recovery: {
+      resetToSetup: false,
       resetAdminToDefault: false,
     },
     auth: {
@@ -622,10 +609,12 @@ export function renderWireGateYaml(db: WireGateDatabase): string {
     '# werden. Aenderungen werden automatisch bei der naechsten Anfrage uebernommen.',
     '#',
     '# NOTFALL-WIEDERHERSTELLUNG (wenn Admin-Zugang oder SSO ausgesperrt ist):',
-    '#   1. Setze recovery.resetAdminToDefault auf true -> stellt den Standard-Admin',
-    '#      (Benutzer: admin, Passwort: Admin!2026) wieder her, hebt Sperren auf',
-    '#      und aktiviert localAuthEnabled: true (setzt Flag danach auf false zurueck).',
-    '#   2. Oder setze auth.localAuthEnabled: true und auth.ssoEnabled: false.',
+    '#   1. Setze recovery.resetToSetup auf true -> oeffnet den',
+    '#      Einrichtungsassistenten erneut, um ein neues Admin-Konto festzulegen',
+    '#      (bestehende WireGuard-Clients bleiben erhalten).',
+    '#   2. Oder setze recovery.resetAdminToDefault auf true -> stellt den',
+    '#      Notfall-Admin (admin / Admin!2026) wieder her (Flag wird zurueckgesetzt).',
+    '#   3. Oder setze auth.localAuthEnabled: true und auth.ssoEnabled: false.',
     '# ============================================================================',
     '',
   ].join('\n');
@@ -707,7 +696,35 @@ export function resetDefaultAdminAccount(db: WireGateDatabase): void {
     'console@localhost',
     'ADMIN_RESET_FROM_YAML',
     'usr_default_admin',
-    'Standard-Admin (admin / Admin!2026) ueber wiregate.yaml wiederhergestellt und lokale Anmeldung aktiviert'
+    'Notfall-Admin (admin / Admin!2026) ueber wiregate.yaml wiederhergestellt und lokale Anmeldung aktiviert'
+  );
+}
+
+export function resetToSetupWizard(db: WireGateDatabase): void {
+  const now = new Date().toISOString();
+  db.users = db.users
+    .filter((u) => {
+      if (u.role !== 'admin') return true;
+      const ownsClients = db.clients.some((c) => c.ownerId === u.uid);
+      return ownsClients;
+    })
+    .map((u) =>
+      u.role === 'admin'
+        ? { ...u, role: 'user', updatedAt: now }
+        : u
+    );
+
+  db.authConfig.localAuthEnabled = true;
+  db.authConfig.updatedBy = 'yaml-recovery';
+  db.authConfig.updatedAt = now;
+
+  appendAuditLog(
+    db,
+    'yaml-recovery',
+    'console@localhost',
+    'SETUP_WIZARD_REOPENED_FROM_YAML',
+    'wiregate',
+    'Einrichtungsassistent ueber wiregate.yaml wieder aktiviert (Admin-Rollen zurueckgesetzt)'
   );
 }
 
@@ -835,8 +852,13 @@ export function syncFromYamlIfChanged(db: WireGateDatabase, force = false): bool
       }
     }
 
-    const resetRequested = parsed.recovery?.resetAdminToDefault === true;
-    if (resetRequested) {
+    const resetToSetupRequested = parsed.recovery?.resetToSetup === true;
+    const resetDefaultRequested = parsed.recovery?.resetAdminToDefault === true;
+    const resetRequested = resetToSetupRequested || resetDefaultRequested;
+
+    if (resetToSetupRequested) {
+      resetToSetupWizard(db);
+    } else if (resetDefaultRequested) {
       resetDefaultAdminAccount(db);
     }
 

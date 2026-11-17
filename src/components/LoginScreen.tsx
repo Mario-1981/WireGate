@@ -1,9 +1,5 @@
 import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff } from 'lucide-react';
-import {
-  DEFAULT_ADMIN_PASSWORD,
-  DEFAULT_ADMIN_USERNAME,
-} from '../lib/firebase';
 import type { AuthPublicConfig } from '../types/wireguard';
 
 interface LoginScreenProps {
@@ -253,8 +249,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
 
         {authConfig.showDefaultHint && showLocal && (
-          <p className="text-center text-xs text-slate-500 font-mono">
-            Erstanmeldung: {DEFAULT_ADMIN_USERNAME} · {DEFAULT_ADMIN_PASSWORD}
+          <p className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Notfall-Recovery aktiv: Bitte melde dich an und ändere anschließend das Passwort.
           </p>
         )}
       </div>
