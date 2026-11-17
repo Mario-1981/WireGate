@@ -49,7 +49,20 @@
   - **`3000/tcp`** – Webinterface & API (in Produktion idealerweise hinter einem HTTPS-Reverse-Proxy wie Caddy/Nginx/Traefik betreiben)
   - **`51820/udp`** – WireGuard VPN-Tunnel
 
-### Starten
+### Option A: Fertiges Image von GitHub (GHCR, **ohne lokalen Build**)
+
+Sobald dieses Repository nach GitHub gepusht wird, baut die enthaltene GitHub Action (`.github/workflows/docker-publish.yml`) automatisch Multi-Arch-Images (`linux/amd64` und `linux/arm64`) und veröffentlicht sie unter `ghcr.io/<dein-github-user>/<dein-repo>:latest`.
+
+1. In `docker-compose.ghcr.yml` den Platzhalter `ghcr.io/dein-github-user/dein-repo:latest` durch dein Repository ersetzen.
+2. Falls das GitHub-Package privat ist, unter GitHub → **Packages** auf *Public* stellen (oder einmalig per `docker login ghcr.io` anmelden).
+3. Auf dem Server direkt starten (ohne Build):
+
+```bash
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+### Option B: Lokal aus dem Quellcode bauen (`docker-compose.yml`)
 
 ```bash
 git clone <DEIN-REPO-URL>
@@ -271,8 +284,11 @@ Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-P
 ## Projektstruktur
 
 ```text
+├── .github/workflows/
+│   └── docker-publish.yml     # Automatischer Multi-Arch Build & Push nach ghcr.io
 ├── Dockerfile                 # Multi-Stage Docker-Build (Node 22 + wireguard-tools + iptables)
-├── docker-compose.yml         # Dual-Stack-Setup inkl. NET_ADMIN, sysctls & Volumes
+├── docker-compose.yml         # Dual-Stack-Setup inkl. lokalem Build
+├── docker-compose.ghcr.yml    # Dual-Stack-Setup ohne Build (fertiges GHCR-Image)
 ├── docker-entrypoint.sh       # Container-Startskript (Forwarding & /dev/net/tun)
 ├── server.ts                  # Express-API, Auth, RBAC, OIDC & Vite/Static-Server
 ├── server/

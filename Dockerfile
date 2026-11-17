@@ -5,7 +5,7 @@ FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
 COPY . .
 RUN npm run build
 
@@ -29,7 +29,7 @@ ENV NODE_ENV=production \
     WIREGATE_DATA_DIR=/app/data
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY firebase-applet-config.json ./firebase-applet-config.json
