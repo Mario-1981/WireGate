@@ -385,7 +385,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                 IPv6 ULA (fd...) &amp; NAT66 Internet-Routing
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Standardmäßig erhält jeder Client eine IPv6-Adresse aus dem Tunnel-Präfix. Admins können Clients zusätzlich ganze /64-Subnetze zuweisen, die per NAT66 über das WAN-Interface geroutet werden.
+                Standardmäßig erhält jeder Client eine IPv6-Adresse aus dem Tunnel-Präfix. Admins können Clients zusätzlich ganze IPv6-Subnetze von /64 bis /56 zuweisen, die per NAT66 über das WAN-Interface geroutet werden.
               </p>
             </div>
             <button

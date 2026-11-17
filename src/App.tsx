@@ -741,6 +741,7 @@ export default function App() {
             notes: payload.notes,
             ipv6RoutedSubnets: payload.ipv6RoutedSubnets,
             assignIpv6Subnet: payload.assignIpv6Subnet,
+            ipv6SubnetPrefixLength: payload.ipv6SubnetPrefixLength,
           });
           setQrClient(created);
           await loadWorkspaceData(currentUser);

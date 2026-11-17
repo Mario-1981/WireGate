@@ -171,6 +171,7 @@ export async function createClient(payload: {
   notes: string;
   ipv6RoutedSubnets?: string;
   assignIpv6Subnet?: boolean;
+  ipv6SubnetPrefixLength?: number;
 }): Promise<WireGuardClient> {
   const data = await apiRequest<{ client: WireGuardClient }>('/api/clients', {
     method: 'POST',

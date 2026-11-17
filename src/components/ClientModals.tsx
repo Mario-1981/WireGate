@@ -22,6 +22,7 @@ interface CreateClientModalProps {
     notes: string;
     ipv6RoutedSubnets?: string;
     assignIpv6Subnet?: boolean;
+    ipv6SubnetPrefixLength?: number;
   }) => Promise<void>;
   currentUser: UserProfile;
   allUsers: UserProfile[];
@@ -47,6 +48,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
   const [persistentKeepalive, setPersistentKeepalive] = useState(server.persistentKeepalive);
   const [usePresharedKey, setUsePresharedKey] = useState(true);
   const [assignIpv6Subnet, setAssignIpv6Subnet] = useState(false);
+  const [subnetPrefixLen, setSubnetPrefixLen] = useState(64);
   const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
   const [notes, setNotes] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -64,6 +66,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
       setPersistentKeepalive(server.persistentKeepalive);
       setUsePresharedKey(true);
       setAssignIpv6Subnet(false);
+      setSubnetPrefixLen(64);
       setIpv6RoutedSubnets('');
       setNotes('');
       setShowAdvanced(false);
@@ -80,10 +83,27 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
     setAssignIpv6Subnet(checked);
     if (checked && !ipv6RoutedSubnets.trim()) {
       setIpv6RoutedSubnets(
-        suggestNextIpv6Subnet(server.ipv6DelegationPrefix || 'fd00:8:1::/48', clients)
+        suggestNextIpv6Subnet(
+          server.ipv6DelegationPrefix || 'fd00:8:1::/48',
+          clients,
+          subnetPrefixLen
+        )
       );
     } else if (!checked) {
       setIpv6RoutedSubnets('');
+    }
+  };
+
+  const handleCreateSubnetPrefixChange = (nextPrefix: number) => {
+    setSubnetPrefixLen(nextPrefix);
+    if (assignIpv6Subnet) {
+      setIpv6RoutedSubnets(
+        suggestNextIpv6Subnet(
+          server.ipv6DelegationPrefix || 'fd00:8:1::/48',
+          clients,
+          nextPrefix
+        )
+      );
     }
   };
 
@@ -107,6 +127,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
         ...(isAdmin && server.ipv6Enabled
           ? {
               assignIpv6Subnet,
+              ipv6SubnetPrefixLength: subnetPrefixLen,
               ipv6RoutedSubnets: ipv6RoutedSubnets.trim(),
             }
           : {}),
@@ -200,28 +221,56 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                   onChange={(e) => handleToggleAssignSubnet(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                 />
-                <span>Ganzes IPv6-Subnetz (/64 ULA) an Client routen (Router / LAN)</span>
+                <span>Ganzes IPv6-Subnetz (/56 bis /64 ULA) an Client routen (Router / LAN)</span>
               </label>
 
               {assignIpv6Subnet && (
-                <div>
-                  <label
-                    htmlFor="client-ipv6-subnets"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Geroutete IPv6-Subnetze (fd..., kommagetrennt)
-                  </label>
-                  <input
-                    id="client-ipv6-subnets"
-                    type="text"
-                    maxLength={200}
-                    value={ipv6RoutedSubnets}
-                    onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
-                    placeholder="fd00:8:1:1::/64"
-                    className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Wird im Server-Peer als AllowedIPs hinterlegt und über NAT66 ins IPv6-Internet übersetzt.
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label
+                        htmlFor="client-ipv6-prefix"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Netzgröße
+                      </label>
+                      <select
+                        id="client-ipv6-prefix"
+                        value={subnetPrefixLen}
+                        onChange={(e) => handleCreateSubnetPrefixChange(Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                      >
+                        <option value={64}>/64 (1 × /64)</option>
+                        <option value={63}>/63 (2 × /64)</option>
+                        <option value={62}>/62 (4 × /64)</option>
+                        <option value={61}>/61 (8 × /64)</option>
+                        <option value={60}>/60 (16 × /64)</option>
+                        <option value={59}>/59 (32 × /64)</option>
+                        <option value={58}>/58 (64 × /64)</option>
+                        <option value={57}>/57 (128 × /64)</option>
+                        <option value={56}>/56 (256 × /64)</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="client-ipv6-subnets"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Geroutete IPv6-Subnetze (fd..., kommagetrennt)
+                      </label>
+                      <input
+                        id="client-ipv6-subnets"
+                        type="text"
+                        maxLength={200}
+                        value={ipv6RoutedSubnets}
+                        onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
+                        placeholder="z. B. fd00:8:1:100::/56 oder fd00:8:1:1::/64"
+                        className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Erlaubt sind Präfixe von /56 bis /64. Wird im Server-Peer als AllowedIPs hinterlegt und über NAT66 ins IPv6-Internet übersetzt.
                   </p>
                 </div>
               )}
@@ -473,6 +522,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   const [dns, setDns] = useState('');
   const [persistentKeepalive, setPersistentKeepalive] = useState(25);
   const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
+  const [editSubnetPrefixLen, setEditSubnetPrefixLen] = useState(64);
   const [notes, setNotes] = useState('');
   const [regenerateKeys, setRegenerateKeys] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -485,6 +535,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       setDns(client.dns);
       setPersistentKeepalive(client.persistentKeepalive);
       setIpv6RoutedSubnets(client.ipv6RoutedSubnets || '');
+      setEditSubnetPrefixLen(64);
       setNotes(client.notes || '');
       setRegenerateKeys(false);
       setError(null);
@@ -494,14 +545,19 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   if (!client) return null;
 
   const handleAssignNextSubnet = () => {
-    const next = suggestNextIpv6Subnet(
-      server.ipv6DelegationPrefix || 'fd00:8:1::/48',
-      clients
-    );
     const current = ipv6RoutedSubnets
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const virtualClients = [
+      ...clients.filter((c) => c.id !== client.id),
+      { ipv6RoutedSubnets: current.join(', ') },
+    ];
+    const next = suggestNextIpv6Subnet(
+      server.ipv6DelegationPrefix || 'fd00:8:1::/48',
+      virtualClients,
+      editSubnetPrefixLen
+    );
     if (!current.includes(next)) {
       setIpv6RoutedSubnets([...current, next].join(', '));
     }
@@ -633,17 +689,35 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
 
           {isAdmin && server.ipv6Enabled && (
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                 <label htmlFor="edit-ipv6-subnets" className="block text-sm font-medium text-slate-700">
-                  Geroutete IPv6-Subnetze (ULA fd..., optional)
+                  Geroutete IPv6-Subnetze (ULA fd..., /56 bis /64)
                 </label>
-                <button
-                  type="button"
-                  onClick={handleAssignNextSubnet}
-                  className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                >
-                  Nächstes /64 zuweisen
-                </button>
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    aria-label="Subnetz-Präfixlänge"
+                    value={editSubnetPrefixLen}
+                    onChange={(e) => setEditSubnetPrefixLen(Number(e.target.value))}
+                    className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
+                  >
+                    <option value={64}>/64</option>
+                    <option value={63}>/63</option>
+                    <option value={62}>/62</option>
+                    <option value={61}>/61</option>
+                    <option value={60}>/60</option>
+                    <option value={59}>/59</option>
+                    <option value={58}>/58</option>
+                    <option value={57}>/57</option>
+                    <option value={56}>/56</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAssignNextSubnet}
+                    className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Nächstes /{editSubnetPrefixLen} zuweisen
+                  </button>
+                </div>
               </div>
               <input
                 id="edit-ipv6-subnets"
@@ -651,7 +725,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                 maxLength={200}
                 value={ipv6RoutedSubnets}
                 onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
-                placeholder="z. B. fd00:8:1:1::/64"
+                placeholder="z. B. fd00:8:1:100::/56, fd00:8:1:1::/64"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
               />
             </div>

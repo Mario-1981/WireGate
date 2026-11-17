@@ -23,6 +23,7 @@ import {
   signSessionToken,
   syncFromYamlIfChanged,
   toPublicUser,
+  validateIpv6ClientSubnetCidr,
   verifyPassword,
   verifySessionToken,
   type StoredUser,
@@ -542,6 +543,7 @@ async function startServer() {
       notes,
       ipv6RoutedSubnets,
       assignIpv6Subnet,
+      ipv6SubnetPrefixLength,
     } = req.body as {
       name?: string;
       targetUid?: string;
@@ -552,6 +554,7 @@ async function startServer() {
       notes?: string;
       ipv6RoutedSubnets?: string;
       assignIpv6Subnet?: boolean;
+      ipv6SubnetPrefixLength?: number;
     };
 
     const cleanName = (name || '').trim().slice(0, 64);
@@ -569,19 +572,35 @@ async function startServer() {
     if (actor.role === 'admin') {
       const parsed = parseIpv6SubnetList(ipv6RoutedSubnets || '');
       if (parsed.length > 0) {
+        const canonicalized: string[] = [];
         for (const cidr of parsed) {
-          if (!isValidIpv6UlaCidr(cidr)) {
+          const check = validateIpv6ClientSubnetCidr(cidr);
+          if (!check.valid || !check.canonical) {
             res.status(400).json({
-              error: `Ungültiges IPv6 ULA-Subnetz "${cidr}". Erwartet wird ein fd...-Präfix (z. B. fd00:8:1:1::/64).`,
+              error:
+                check.error ||
+                `Ungültiges IPv6 ULA-Subnetz "${cidr}". Erlaubt sind /56 bis /64 mit fd...-Präfix.`,
             });
             return;
           }
+          canonicalized.push(check.canonical);
         }
-        resolvedSubnets = parsed.join(', ');
+        resolvedSubnets = canonicalized.join(', ');
       } else if (assignIpv6Subnet) {
+        const reqPrefix = Number(ipv6SubnetPrefixLength);
+        if (
+          ipv6SubnetPrefixLength !== undefined &&
+          (!Number.isInteger(reqPrefix) || reqPrefix < 56 || reqPrefix > 64)
+        ) {
+          res.status(400).json({
+            error: 'Subnetz-Präfixlänge muss zwischen /56 und /64 liegen.',
+          });
+          return;
+        }
         resolvedSubnets = allocateNextIpv6Subnet(
           db.serverSettings.ipv6DelegationPrefix,
-          db.clients
+          db.clients,
+          Number.isInteger(reqPrefix) ? reqPrefix : 64
         );
       }
     }
@@ -712,15 +731,20 @@ async function startServer() {
         return;
       }
       if (actor.role === 'admin') {
+        const canonicalized: string[] = [];
         for (const cidr of normalized) {
-          if (!isValidIpv6UlaCidr(cidr)) {
+          const check = validateIpv6ClientSubnetCidr(cidr);
+          if (!check.valid || !check.canonical) {
             res.status(400).json({
-              error: `Ungültiges IPv6 ULA-Subnetz "${cidr}". Erwartet wird ein fd...-Präfix (z. B. fd00:8:1:1::/64).`,
+              error:
+                check.error ||
+                `Ungültiges IPv6 ULA-Subnetz "${cidr}". Erlaubt sind /56 bis /64 mit fd...-Präfix.`,
             });
             return;
           }
+          canonicalized.push(check.canonical);
         }
-        client.ipv6RoutedSubnets = nextSubnets;
+        client.ipv6RoutedSubnets = canonicalized.join(', ');
       }
     }
 

@@ -31,7 +31,7 @@
   - **SSO-Unterstützung** (Google Workspace / Firebase ID-Token-Prüfung sowie generischer OIDC-Flow) – beide Login-Methoden lassen sich unabhängig konfigurieren und einzeln abschalten (Schutz vor gleichzeitiger Deaktivierung beider Methoden).
 - **Voller IPv6-Support (`fd...` ULA) & NAT66**:
   - Jeder Client erhält standardmäßig automatisch eine IPv4- (`10.8.0.x`) und eine IPv6-ULA-Adresse (`fd00:8::x`).
-  - Administratoren können einzelnen Clients ganze geroutete `/64`-IPv6-Subnetze (z. B. aus `fd00:8:1::/48`) automatisch oder manuell zuweisen.
+  - Administratoren können einzelnen Clients ganze geroutete IPv6-Subnetze von **`/64` bis `/56`** (z. B. aus `fd00:8:1::/48`) überschneidungsfrei automatisch oder manuell zuweisen.
   - Automatische `PostUp`/`PostDown`-Regeln für NAT44 (`iptables`) und NAT66 (`ip6tables`) über das konfigurierte WAN-Interface.
 - **Bidirektionale YAML-Konfiguration (`wiregate.yaml`)**:
   - Änderungen über die Weboberfläche werden sofort in `wiregate.yaml` geschrieben; manuelle Änderungen per Konsole (`nano`/`vim`) werden automatisch erkannt und übernommen.
@@ -159,8 +159,8 @@ WireGate konfiguriert standardmäßig ein Dual-Stack-VPN auf Basis von **Unique 
 
 - **Tunnel-Subnetz**: `fd00:8::/64` (Server erhält `fd00:8::1/64`, Clients erhalten `fd00:8::<offset>`).
 - **Delegations-Pool für ganze Subnetze**: `fd00:8:1::/48`.
-- **Client-Subnetz-Delegation**:
-  - Administratoren können einem Client beim Erstellen („Automatisch nächstes `/64`-Subnetz zuweisen“) oder nachträglich ein oder mehrere geroutete `/64`-ULA-Präfixe (z. B. `fd00:8:1:1::/64`) zuweisen.
+- **Client-Subnetz-Delegation (`/56` bis `/64`)**:
+  - Administratoren können einem Client beim Erstellen oder Bearbeiten ganze geroutete IPv6-ULA-Subnetze von **`/64` bis hin zu `/56`** (z. B. `fd00:8:1:1::/64`, `fd00:8:1:10::/60` oder `fd00:8:1:100::/56`) automatisch überschneidungsfrei oder manuell zuweisen.
   - Diese Subnetze werden automatisch in `[Peer] AllowedIPs` der Server-Config (`wg0.conf`) eingetragen.
 - **NAT66 auf IPv6-Internetadressen**:
   - Ist `ipv6Nat66Enabled: true`, erzeugt WireGate in `PostUp` / `PostDown` automatisch `ip6tables`-Regeln, um sowohl das Tunnel-Subnetz (`fd00:8::/64`) als auch den Delegations-Pool (`fd00:8:1::/48`) per `MASQUERADE` auf das WAN-Interface (`wanInterface`, z. B. `eth0`) ins IPv6-Internet zu routen:
@@ -256,7 +256,7 @@ Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-P
 | `POST /api/auth/local/login` | Öffentlich | Lokale Anmeldung mit Benutzername oder E-Mail |
 | `POST /api/auth/sso/google` | Öffentlich | Google-SSO-Anmeldung per Firebase ID-Token |
 | `GET /api/clients` | Authentifiziert | Eigene Clients (oder `?scope=all` für Admins) |
-| `POST /api/clients` | Authentifiziert | Neuen Client erstellen (inkl. IPv6 ULA & optional `/64`-Subnetz) |
+| `POST /api/clients` | Authentifiziert | Neuen Client erstellen (inkl. IPv6 ULA & optional `/56`–`/64`-Subnetz) |
 | `PATCH /api/clients/:id` | Eigentümer / Admin | Client umschalten, Keys rotieren, Subnetze/DNS/AllowedIPs ändern |
 | `GET /api/admin/users` | Admin | Benutzerliste & offene SSO-Einladungen |
 | `GET / PUT /api/admin/server` | Admin | WireGuard-Servereinstellungen, IPv6/NAT66 & Secrets |

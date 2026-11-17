@@ -205,19 +205,131 @@ export function computeClientIpv6(ipv6Cidr: string, hostOffset: number): string 
   return `${clean}${hostOffset.toString(16)}`;
 }
 
-export function isValidIpv6UlaCidr(cidr: string): boolean {
+export function parseIpv6ToBigInt(addr: string): bigint | null {
+  const clean = addr.trim().toLowerCase();
+  if (!clean || clean.includes('%')) return null;
+  const doubleColonParts = clean.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  let groups: string[];
+  if (doubleColonParts.length === 2) {
+    const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+    const right = doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...Array(missing).fill('0'), ...right];
+  } else {
+    groups = clean.split(':');
+    if (groups.length !== 8) return null;
+  }
+
+  let value = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    value = (value << 16n) | BigInt(parseInt(g, 16));
+  }
+  return value;
+}
+
+export function formatBigIntToIpv6(val: bigint): string {
+  const hextets: number[] = [];
+  for (let i = 7; i >= 0; i--) {
+    hextets.push(Number((val >> BigInt(i * 16)) & 0xffffn));
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if (hextets[i] === 0) {
+      if (curStart === -1) {
+        curStart = i;
+        curLen = 1;
+      } else {
+        curLen++;
+      }
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) {
+    return hextets.map((h) => h.toString(16)).join(':');
+  }
+  const left = hextets.slice(0, bestStart).map((h) => h.toString(16)).join(':');
+  const right = hextets.slice(bestStart + bestLen).map((h) => h.toString(16)).join(':');
+  return `${left}::${right}`;
+}
+
+export interface Ipv6CidrRange {
+  prefix: number;
+  addr: bigint;
+  network: bigint;
+  end: bigint;
+  canonical: string;
+  isAligned: boolean;
+}
+
+export function parseIpv6CidrRange(cidr: string): Ipv6CidrRange | null {
   const parts = cidr.trim().split('/');
-  if (parts.length !== 2) return false;
-  const [addr, prefixStr] = parts;
-  if (!/^fd[0-9a-f]{2}:/i.test(addr)) return false;
-  if (!/^\d+$/.test(prefixStr)) return false;
+  if (parts.length !== 2) return null;
+  const [addrStr, prefixStr] = parts;
+  if (!/^\d+$/.test(prefixStr)) return null;
   const prefix = parseInt(prefixStr, 10);
-  if (prefix < 8 || prefix > 128) return false;
-  const doubleColonCount = (addr.match(/::/g) || []).length;
-  if (doubleColonCount > 1 || addr.includes(':::')) return false;
-  const segments = addr.split(':').filter((s) => s.length > 0);
-  if (segments.length === 0 || segments.length > 8) return false;
-  return segments.every((seg) => /^[0-9a-f]{1,4}$/i.test(seg));
+  if (prefix < 0 || prefix > 128) return null;
+  const addr = parseIpv6ToBigInt(addrStr);
+  if (addr === null) return null;
+
+  const hostBits = BigInt(128 - prefix);
+  const hostMask = (1n << hostBits) - 1n;
+  const network = addr & ~hostMask;
+  const end = network | hostMask;
+  return {
+    prefix,
+    addr,
+    network,
+    end,
+    canonical: `${formatBigIntToIpv6(network)}/${prefix}`,
+    isAligned: addr === network,
+  };
+}
+
+export function isValidIpv6UlaCidr(cidr: string): boolean {
+  const range = parseIpv6CidrRange(cidr);
+  if (!range) return false;
+  if (range.prefix < 8 || range.prefix > 128) return false;
+  return (range.addr >> 120n) === 0xfdn;
+}
+
+export function validateIpv6ClientSubnetCidr(cidr: string): {
+  valid: boolean;
+  canonical?: string;
+  error?: string;
+} {
+  const range = parseIpv6CidrRange(cidr);
+  if (!range || (range.addr >> 120n) !== 0xfdn) {
+    return {
+      valid: false,
+      error: `Ungültiges IPv6 ULA-Subnetz "${cidr}". Erwartet wird ein fd...-Präfix (z. B. fd00:8:1:100::/56 oder fd00:8:1:1::/64).`,
+    };
+  }
+  if (range.prefix < 56 || range.prefix > 64) {
+    return {
+      valid: false,
+      error: `Subnetz "${cidr}" hat Präfixlänge /${range.prefix}. Erlaubt sind Präfixe von /56 bis /64.`,
+    };
+  }
+  if (!range.isAligned) {
+    return {
+      valid: false,
+      error: `Subnetz "${cidr}" ist für /${range.prefix} nicht ausgerichtet (Host-Bits gesetzt). Gültige Netzadresse wäre "${range.canonical}".`,
+    };
+  }
+  return { valid: true, canonical: range.canonical };
 }
 
 export function parseIpv6SubnetList(raw: string): string[] {
@@ -229,29 +341,49 @@ export function parseIpv6SubnetList(raw: string): string[] {
 
 export function allocateNextIpv6Subnet(
   delegationPrefix: string,
-  existingClients: Array<{ ipv6RoutedSubnets?: string }>
+  existingClients: Array<{ ipv6RoutedSubnets?: string }>,
+  targetPrefixLength = 64
 ): string {
-  const addrPart = (delegationPrefix.split('/')[0] || 'fd00:8:1::').replace(/:+$/, '');
-  const hextets = addrPart.split(':').filter(Boolean);
-  while (hextets.length < 3) {
-    hextets.push('0');
-  }
-  const baseThree = hextets.slice(0, 3).join(':');
+  const targetPrefix = Math.max(56, Math.min(64, Math.round(targetPrefixLength || 64)));
+  const pool =
+    parseIpv6CidrRange(delegationPrefix) || parseIpv6CidrRange('fd00:8:1::/48')!;
+  const effectivePrefix = Math.max(targetPrefix, pool.prefix);
 
-  const used = new Set<string>();
+  const usedRanges: Array<{ start: bigint; end: bigint }> = [];
   for (const client of existingClients) {
     for (const subnet of parseIpv6SubnetList(client.ipv6RoutedSubnets || '')) {
-      used.add(subnet.toLowerCase());
+      const r = parseIpv6CidrRange(subnet);
+      if (r) {
+        usedRanges.push({ start: r.network, end: r.end });
+      }
     }
   }
 
-  for (let idx = 1; idx <= 65534; idx++) {
-    const candidate = `${baseThree}:${idx.toString(16)}::/64`;
-    if (!used.has(candidate.toLowerCase())) {
-      return candidate;
+  const blockSize = 1n << BigInt(128 - effectivePrefix);
+  const totalBlocks = 1n << BigInt(effectivePrefix - pool.prefix);
+  const maxCheck = totalBlocks > 65535n ? 65535n : totalBlocks;
+
+  const tryIndices: bigint[] = [];
+  if (totalBlocks > 1n) {
+    for (let i = 1n; i < maxCheck; i++) {
+      tryIndices.push(i);
+    }
+    tryIndices.push(0n);
+  } else {
+    tryIndices.push(0n);
+  }
+
+  for (const idx of tryIndices) {
+    const start = pool.network + idx * blockSize;
+    const end = start + blockSize - 1n;
+    const overlaps = usedRanges.some((u) => start <= u.end && u.start <= end);
+    if (!overlaps) {
+      return `${formatBigIntToIpv6(start)}/${effectivePrefix}`;
     }
   }
-  return `${baseThree}:1::/64`;
+
+  const fallback = totalBlocks > 1n ? pool.network + blockSize : pool.network;
+  return `${formatBigIntToIpv6(fallback)}/${effectivePrefix}`;
 }
 
 export function buildNatHooks(params: {
