@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -174,6 +175,7 @@ function setSessionCookie(res: express.Response, token: string): void {
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '1mb' }));
 
   // Ensure DB is initialized on startup (creates Default Admin "admin" / "Admin!2026" and wiregate.yaml)
@@ -1322,13 +1324,14 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: process.env.DISABLE_HMR !== 'true',
+        ws: { server: httpServer },
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WireGate server listening on http://0.0.0.0:${PORT}`);
   });
 }
