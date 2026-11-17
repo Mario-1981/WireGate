@@ -6,7 +6,9 @@ import { fileURLToPath } from 'url';
 import YAML from 'yaml';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, '..', 'data');
+const DATA_DIR = process.env.WIREGATE_DATA_DIR
+  ? path.resolve(process.env.WIREGATE_DATA_DIR)
+  : path.resolve(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'wiregate.json');
 export const YAML_FILE = process.env.WIREGATE_CONFIG_YAML
   ? path.resolve(process.env.WIREGATE_CONFIG_YAML)

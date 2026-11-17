@@ -1,0 +1,46 @@
+services:
+  wiregate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wiregate:latest
+    container_name: wiregate
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    ports:
+      - "3000:3000/tcp"
+      - "51820:51820/udp"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      WG_RUNTIME_ENABLED: "true"
+      WG_CONFIG_DIR: /etc/wireguard
+      WIREGATE_DATA_DIR: /app/data
+      WIREGATE_CONFIG_YAML: /app/data/wiregate.yaml
+      # Optional eigenes Session-Secret setzen:
+      # SESSION_SECRET: "ersetze-mich-durch-zufaelligen-hex-string"
+    volumes:
+      # Persistente Datenbank & Konsolen-YAML (data/wiregate.yaml + data/wiregate.json)
+      - ./data:/app/data
+      # Live WireGuard Server-Konfiguration (/etc/wireguard/wg0.conf)
+      - ./wireguard:/etc/wireguard
+      - /lib/modules:/lib/modules:ro
+    networks:
+      - wiregate-net
+
+networks:
+  wiregate-net:
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+        - subnet: fd00:28::/64

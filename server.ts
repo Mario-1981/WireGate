@@ -4,7 +4,6 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   allocateNextIpv6Subnet,
   appendAuditLog,
@@ -29,15 +28,17 @@ import {
   type UserRole,
   type UserStatus,
 } from './server/store.ts';
+import { getWireGuardRuntimeStatus, syncWireGuardRuntime } from './server/wgRuntime.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 3000;
+const APP_ROOT = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '..') : __dirname;
+const PORT = Number(process.env.PORT) || 3000;
 const BOOTSTRAP_ADMIN_EMAIL = 'guenther.mario@gmail.com';
 
 // Load Firebase projectId for verifying Google SSO ID tokens
 let firebaseProjectId = '';
 try {
-  const fbCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const fbCfgPath = path.resolve(APP_ROOT, 'firebase-applet-config.json');
   if (fs.existsSync(fbCfgPath)) {
     const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf-8')) as { projectId?: string };
     firebaseProjectId = fbCfg.projectId || '';
@@ -175,8 +176,9 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  // Ensure DB is initialized on startup (creates Default Admin "admin" / "Admin!2026")
-  loadDb();
+  // Ensure DB is initialized on startup (creates Default Admin "admin" / "Admin!2026" and wiregate.yaml)
+  const initialDb = loadDb();
+  void syncWireGuardRuntime(initialDb);
 
   // Auth middleware
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -662,6 +664,7 @@ async function startServer() {
       }) für ${owner.email} erstellt`
     );
     saveDb(db);
+    void syncWireGuardRuntime(db);
 
     res.status(201).json({ client });
   });
@@ -754,6 +757,7 @@ async function startServer() {
       }) aktualisiert`
     );
     saveDb(db);
+    void syncWireGuardRuntime(db);
 
     res.json({ client });
   });
@@ -786,6 +790,7 @@ async function startServer() {
       `Client "${client.name}" (${client.ipv4Address}) gelöscht`
     );
     saveDb(db);
+    void syncWireGuardRuntime(db);
     res.json({ ok: true });
   });
 
@@ -959,6 +964,7 @@ async function startServer() {
       `Benutzer ${removed.email} inklusive zugehöriger Clients entfernt`
     );
     saveDb(db);
+    void syncWireGuardRuntime(db);
     res.json({ ok: true });
   });
 
@@ -1111,6 +1117,7 @@ async function startServer() {
       })`
     );
     saveDb(db);
+    void syncWireGuardRuntime(db, { fullRestart: true });
     res.json({
       serverSettings: db.serverSettings,
       serverSecrets: db.serverSecrets,
@@ -1209,9 +1216,16 @@ async function startServer() {
     res.json(state);
   });
 
+  app.get('/api/admin/wireguard-status', requireAuth, requireAdmin, async (_req, res) => {
+    const db = loadDb();
+    const status = await getWireGuardRuntimeStatus(db.serverSettings.interfaceName);
+    res.json(status);
+  });
+
   app.post('/api/admin/config-yaml/reload', requireAuth, requireAdmin, (_req, res) => {
     const db = loadDb();
     syncFromYamlIfChanged(db, true);
+    void syncWireGuardRuntime(db, { fullRestart: true });
     const state = getConfigYamlState();
     res.json({
       ...state,
@@ -1297,12 +1311,13 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.resolve(APP_ROOT, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
