@@ -1,0 +1,8 @@
+{
+  "name": "WireGate",
+  "description": "WireGuard VPN Control Plane mit SSO-Authentifizierung, Rollenverwaltung (Admin & User) und konfigurierbaren Verbindungslimits.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

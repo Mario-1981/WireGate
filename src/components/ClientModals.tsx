@@ -1,0 +1,709 @@
+import React, { useEffect, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { Check, Copy, Download, RefreshCw, X } from 'lucide-react';
+import {
+  buildClientConfig,
+  sanitizeFilename,
+  suggestNextIpv6Subnet,
+  triggerFileDownload,
+} from '../lib/wireguard';
+import type { ServerSettings, UserProfile, WireGuardClient } from '../types/wireguard';
+
+interface CreateClientModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onCreate: (payload: {
+    name: string;
+    targetUser: UserProfile;
+    allowedIPs: string;
+    dns: string;
+    persistentKeepalive: number;
+    usePresharedKey: boolean;
+    notes: string;
+    ipv6RoutedSubnets?: string;
+    assignIpv6Subnet?: boolean;
+  }) => Promise<void>;
+  currentUser: UserProfile;
+  allUsers: UserProfile[];
+  clients?: WireGuardClient[];
+  server: ServerSettings;
+  allowTargetUserSelect: boolean;
+}
+
+export const CreateClientModal: React.FC<CreateClientModalProps> = ({
+  isOpen,
+  onClose,
+  onCreate,
+  currentUser,
+  allUsers,
+  clients = [],
+  server,
+  allowTargetUserSelect,
+}) => {
+  const [name, setName] = useState('');
+  const [targetUid, setTargetUid] = useState(currentUser.uid);
+  const [allowedIPs, setAllowedIPs] = useState(server.defaultAllowedIPs);
+  const [dns, setDns] = useState(server.dns);
+  const [persistentKeepalive, setPersistentKeepalive] = useState(server.persistentKeepalive);
+  const [usePresharedKey, setUsePresharedKey] = useState(true);
+  const [assignIpv6Subnet, setAssignIpv6Subnet] = useState(false);
+  const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
+  const [notes, setNotes] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isAdmin = currentUser.role === 'admin';
+
+  useEffect(() => {
+    if (isOpen) {
+      setName('');
+      setTargetUid(currentUser.uid);
+      setAllowedIPs(server.defaultAllowedIPs);
+      setDns(server.dns);
+      setPersistentKeepalive(server.persistentKeepalive);
+      setUsePresharedKey(true);
+      setAssignIpv6Subnet(false);
+      setIpv6RoutedSubnets('');
+      setNotes('');
+      setShowAdvanced(false);
+      setError(null);
+    }
+  }, [isOpen, currentUser.uid, server]);
+
+  if (!isOpen) return null;
+
+  const selectedTarget =
+    allUsers.find((u) => u.uid === targetUid) || currentUser;
+
+  const handleToggleAssignSubnet = (checked: boolean) => {
+    setAssignIpv6Subnet(checked);
+    if (checked && !ipv6RoutedSubnets.trim()) {
+      setIpv6RoutedSubnets(
+        suggestNextIpv6Subnet(server.ipv6DelegationPrefix || 'fd00:8:1::/48', clients)
+      );
+    } else if (!checked) {
+      setIpv6RoutedSubnets('');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Bitte gib einen Gerätenamen ein.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onCreate({
+        name: name.trim(),
+        targetUser: selectedTarget,
+        allowedIPs,
+        dns,
+        persistentKeepalive,
+        usePresharedKey,
+        notes,
+        ...(isAdmin && server.ipv6Enabled
+          ? {
+              assignIpv6Subnet,
+              ipv6RoutedSubnets: ipv6RoutedSubnets.trim(),
+            }
+          : {}),
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Verbindung konnte nicht erstellt werden.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-client-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h2 id="create-client-title" className="font-display text-base font-semibold text-slate-900">
+            Neue VPN-Verbindung erstellen
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Modal schließen"
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-800">
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="client-name" className="block text-sm font-medium text-slate-700 mb-1.5">
+              Geräte- / Verbindungsname
+            </label>
+            <input
+              id="client-name"
+              type="text"
+              required
+              maxLength={64}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="z. B. MacBook Pro Büro oder iPhone 16"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+            />
+          </div>
+
+          {allowTargetUserSelect && allUsers.length > 0 && (
+            <div>
+              <label htmlFor="client-owner" className="block text-sm font-medium text-slate-700 mb-1.5">
+                Zugewiesener Benutzer
+              </label>
+              <select
+                id="client-owner"
+                value={targetUid}
+                onChange={(e) => setTargetUid(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+              >
+                {allUsers.map((u) => (
+                  <option key={u.uid} value={u.uid}>
+                    {u.displayName} ({u.email}) — {u.connectionCount}/{u.maxConnections} genutzt
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
+            <span>Verfügbares Kontingent für {selectedTarget.displayName}</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-900">
+              {selectedTarget.connectionCount} / {selectedTarget.maxConnections} Verbindungen
+            </span>
+          </div>
+
+          {isAdmin && server.ipv6Enabled && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={assignIpv6Subnet}
+                  onChange={(e) => handleToggleAssignSubnet(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                />
+                <span>Ganzes IPv6-Subnetz (/64 ULA) an Client routen (Router / LAN)</span>
+              </label>
+
+              {assignIpv6Subnet && (
+                <div>
+                  <label
+                    htmlFor="client-ipv6-subnets"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Geroutete IPv6-Subnetze (fd..., kommagetrennt)
+                  </label>
+                  <input
+                    id="client-ipv6-subnets"
+                    type="text"
+                    maxLength={200}
+                    value={ipv6RoutedSubnets}
+                    onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
+                    placeholder="fd00:8:1:1::/64"
+                    className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Wird im Server-Peer als AllowedIPs hinterlegt und über NAT66 ins IPv6-Internet übersetzt.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-1">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePresharedKey}
+                onChange={(e) => setUsePresharedKey(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+              />
+              <span>Zusätzlichen PresharedKey (PSK) generieren</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap"
+            >
+              {showAdvanced ? 'Erweitert ausblenden' : 'Erweiterte Optionen'}
+            </button>
+          </div>
+
+          {showAdvanced && (
+            <div className="space-y-3 pt-2 border-t border-slate-200">
+              <div>
+                <label htmlFor="client-allowed-ips" className="block text-xs font-medium text-slate-700 mb-1">
+                  AllowedIPs (Tunnel-Routing)
+                </label>
+                <input
+                  id="client-allowed-ips"
+                  type="text"
+                  maxLength={200}
+                  value={allowedIPs}
+                  onChange={(e) => setAllowedIPs(e.target.value)}
+                  className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="client-dns" className="block text-xs font-medium text-slate-700 mb-1">
+                    DNS-Server
+                  </label>
+                  <input
+                    id="client-dns"
+                    type="text"
+                    maxLength={120}
+                    value={dns}
+                    onChange={(e) => setDns(e.target.value)}
+                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="client-keepalive" className="block text-xs font-medium text-slate-700 mb-1">
+                    PersistentKeepalive (Sek.)
+                  </label>
+                  <input
+                    id="client-keepalive"
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={persistentKeepalive}
+                    onChange={(e) => setPersistentKeepalive(Number(e.target.value))}
+                    className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="client-notes" className="block text-xs font-medium text-slate-700 mb-1">
+                  Notiz (optional)
+                </label>
+                <input
+                  id="client-notes"
+                  type="text"
+                  maxLength={240}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="z. B. Firmenlaptop für Außendienst"
+                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {submitting ? 'Wird generiert...' : 'Verbindung erstellen'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface ClientConfigModalProps {
+  client: WireGuardClient | null;
+  server: ServerSettings;
+  onClose: () => void;
+}
+
+export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
+  client,
+  server,
+  onClose,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  if (!client) return null;
+
+  const configText = buildClientConfig(client, server);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(configText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleDownload = () => {
+    triggerFileDownload(`${sanitizeFilename(client.name)}.conf`, configText);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="qr-modal-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 id="qr-modal-title" className="font-display text-base font-semibold text-slate-900">
+              {client.name}
+            </h2>
+            <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+              {client.ipv4Address}/32
+              {server.ipv6Enabled && client.ipv6Address ? ` · ${client.ipv6Address}/128` : ''}
+              {client.ipv6RoutedSubnets ? ` · Subnetz: ${client.ipv6RoutedSubnets}` : ''}
+              {` · ${server.endpoint}:${server.listenPort}`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Modal schließen"
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          <div className="md:col-span-5 flex flex-col items-center">
+            <div className="p-4 bg-white border border-slate-200 rounded-xl">
+              <QRCodeSVG value={configText} size={196} level="M" includeMargin={false} />
+            </div>
+            <p className="text-xs text-slate-500 text-center mt-3 leading-relaxed">
+              Mit der offiziellen WireGuard-App auf iOS oder Android scannen.
+            </p>
+          </div>
+
+          <div className="md:col-span-7 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700">
+                Konfigurationsdatei (.conf)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Kopiert' : 'Kopieren'}</span>
+              </button>
+            </div>
+            <pre className="bg-slate-900 text-slate-100 rounded-lg p-3.5 text-xs font-mono overflow-x-auto leading-relaxed max-h-64">
+              {configText}
+            </pre>
+          </div>
+        </div>
+
+        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Schließen
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            <span>Als .conf herunterladen</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface EditClientModalProps {
+  client: WireGuardClient | null;
+  isAdmin: boolean;
+  server: ServerSettings;
+  clients?: WireGuardClient[];
+  onClose: () => void;
+  onSave: (
+    client: WireGuardClient,
+    updates: {
+      name: string;
+      allowedIPs: string;
+      dns: string;
+      persistentKeepalive: number;
+      notes: string;
+      regenerateKeys: boolean;
+      ipv6RoutedSubnets?: string;
+    }
+  ) => Promise<void>;
+}
+
+export const EditClientModal: React.FC<EditClientModalProps> = ({
+  client,
+  isAdmin,
+  server,
+  clients = [],
+  onClose,
+  onSave,
+}) => {
+  const [name, setName] = useState('');
+  const [allowedIPs, setAllowedIPs] = useState('');
+  const [dns, setDns] = useState('');
+  const [persistentKeepalive, setPersistentKeepalive] = useState(25);
+  const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
+  const [notes, setNotes] = useState('');
+  const [regenerateKeys, setRegenerateKeys] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (client) {
+      setName(client.name);
+      setAllowedIPs(client.allowedIPs);
+      setDns(client.dns);
+      setPersistentKeepalive(client.persistentKeepalive);
+      setIpv6RoutedSubnets(client.ipv6RoutedSubnets || '');
+      setNotes(client.notes || '');
+      setRegenerateKeys(false);
+      setError(null);
+    }
+  }, [client]);
+
+  if (!client) return null;
+
+  const handleAssignNextSubnet = () => {
+    const next = suggestNextIpv6Subnet(
+      server.ipv6DelegationPrefix || 'fd00:8:1::/48',
+      clients
+    );
+    const current = ipv6RoutedSubnets
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!current.includes(next)) {
+      setIpv6RoutedSubnets([...current, next].join(', '));
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Bitte einen Namen angeben.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(client, {
+        name: name.trim(),
+        allowedIPs,
+        dns,
+        persistentKeepalive,
+        notes,
+        regenerateKeys,
+        ...(isAdmin && server.ipv6Enabled
+          ? { ipv6RoutedSubnets: ipv6RoutedSubnets.trim() }
+          : {}),
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="edit-client-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 id="edit-client-title" className="font-display text-base font-semibold text-slate-900">
+              Verbindung bearbeiten
+            </h2>
+            <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+              {client.ipv4Address}
+              {server.ipv6Enabled && client.ipv6Address ? ` · ${client.ipv6Address}` : ''}
+              {` · PublicKey: ${client.publicKey.slice(0, 14)}...`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Modal schließen"
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-800">
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="edit-name" className="block text-sm font-medium text-slate-700 mb-1">
+              Name
+            </label>
+            <input
+              id="edit-name"
+              type="text"
+              required
+              maxLength={64}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="edit-allowed" className="block text-sm font-medium text-slate-700 mb-1">
+              AllowedIPs
+            </label>
+            <input
+              id="edit-allowed"
+              type="text"
+              required
+              maxLength={200}
+              value={allowedIPs}
+              onChange={(e) => setAllowedIPs(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="edit-dns" className="block text-sm font-medium text-slate-700 mb-1">
+                DNS
+              </label>
+              <input
+                id="edit-dns"
+                type="text"
+                maxLength={120}
+                value={dns}
+                onChange={(e) => setDns(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+              />
+            </div>
+            <div>
+              <label htmlFor="edit-keepalive" className="block text-sm font-medium text-slate-700 mb-1">
+                PersistentKeepalive (Sek.)
+              </label>
+              <input
+                id="edit-keepalive"
+                type="number"
+                min={0}
+                max={300}
+                value={persistentKeepalive}
+                onChange={(e) => setPersistentKeepalive(Number(e.target.value))}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+              />
+            </div>
+          </div>
+
+          {isAdmin && server.ipv6Enabled && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-ipv6-subnets" className="block text-sm font-medium text-slate-700">
+                  Geroutete IPv6-Subnetze (ULA fd..., optional)
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAssignNextSubnet}
+                  className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                >
+                  Nächstes /64 zuweisen
+                </button>
+              </div>
+              <input
+                id="edit-ipv6-subnets"
+                type="text"
+                maxLength={200}
+                value={ipv6RoutedSubnets}
+                onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
+                placeholder="z. B. fd00:8:1:1::/64"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+              />
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="edit-notes" className="block text-sm font-medium text-slate-700 mb-1">
+              Notiz
+            </label>
+            <input
+              id="edit-notes"
+              type="text"
+              maxLength={240}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+            />
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={regenerateKeys}
+              onChange={(e) => setRegenerateKeys(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-amber-400 text-amber-700"
+            />
+            <span className="text-xs text-amber-900 leading-relaxed">
+              <span className="font-semibold inline-flex items-center gap-1">
+                <RefreshCw className="w-3 h-3" /> Schlüsselpaar rotieren:
+              </span>{' '}
+              Erzeugt einen neuen Private- und Public-Key. Bestehende Geräte müssen die neue .conf importieren.
+            </span>
+          </label>
+
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Abbrechen
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {saving ? 'Speichert...' : 'Änderungen speichern'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

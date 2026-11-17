@@ -1,0 +1,578 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 254;
+    }
+
+    function isPasswordAuth() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 254;
+    }
+
+    function isVerified() {
+      return isEmailVerified() || isPasswordAuth();
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'guenther.mario@gmail.com';
+    }
+
+    function isDefaultLocalAdminBootstrap() {
+      return isPasswordAuth()
+        && request.auth.token.email == 'admin@wiregate.local'
+        && !exists(/databases/$(database)/documents/auth_config/public);
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrapAdmin() ||
+        isDefaultLocalAdminBootstrap() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints
+    function isValidAuthPublicConfig(data) {
+      return data.keys().hasAll([
+          'ssoEnabled', 'googleSsoEnabled', 'oidcEnabled', 'ssoProviderName',
+          'ssoIssuerUrl', 'ssoClientId', 'localAuthEnabled',
+          'localSelfRegisterEnabled', 'localMinPasswordLength',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ssoEnabled', 'googleSsoEnabled', 'oidcEnabled', 'ssoProviderName',
+          'ssoIssuerUrl', 'ssoClientId', 'localAuthEnabled',
+          'localSelfRegisterEnabled', 'localMinPasswordLength',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.ssoEnabled is bool
+        && data.googleSsoEnabled is bool
+        && data.oidcEnabled is bool
+        && data.localAuthEnabled is bool
+        && data.localSelfRegisterEnabled is bool
+        && (data.ssoEnabled == true || data.localAuthEnabled == true)
+        && data.ssoProviderName is string && data.ssoProviderName.size() <= 64
+        && data.ssoIssuerUrl is string && data.ssoIssuerUrl.size() <= 300
+        && data.ssoClientId is string && data.ssoClientId.size() <= 200
+        && data.localMinPasswordLength is int && data.localMinPasswordLength >= 6 && data.localMinPasswordLength <= 32
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'status',
+          'maxConnections', 'connectionCount', 'ssoProvider',
+          'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'status',
+          'maxConnections', 'connectionCount', 'ssoProvider', 'inviteId',
+          'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128))
+        && data.role in ['admin', 'user']
+        && data.status in ['active', 'suspended']
+        && data.maxConnections is int && data.maxConnections >= 0 && data.maxConnections <= 100
+        && data.connectionCount is int && data.connectionCount >= 0 && data.connectionCount <= 100
+        && data.ssoProvider is string && data.ssoProvider.size() >= 1 && data.ssoProvider.size() <= 64
+        && data.lastLoginAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'role', 'maxConnections', 'claimed',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'role', 'maxConnections', 'claimed',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['admin', 'user']
+        && data.maxConnections is int && data.maxConnections >= 0 && data.maxConnections <= 100
+        && data.claimed is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServerSettings(data) {
+      return data.keys().hasAll([
+          'interfaceName', 'endpoint', 'listenPort', 'serverPublicKey',
+          'ipv4Cidr', 'ipv6Cidr', 'ipv6Enabled', 'dns', 'mtu',
+          'persistentKeepalive', 'defaultAllowedIPs', 'defaultConnectionLimit',
+          'ssoEnabled', 'ssoProviderName', 'ssoIssuerUrl', 'ssoClientId',
+          'ssoAllowedDomains', 'ssoAutoProvision', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'interfaceName', 'endpoint', 'listenPort', 'serverPublicKey',
+          'ipv4Cidr', 'ipv6Cidr', 'ipv6Enabled', 'dns', 'mtu',
+          'persistentKeepalive', 'defaultAllowedIPs', 'defaultConnectionLimit',
+          'ssoEnabled', 'ssoProviderName', 'ssoIssuerUrl', 'ssoClientId',
+          'ssoAllowedDomains', 'ssoAutoProvision', 'updatedBy', 'updatedAt'
+        ])
+        && data.interfaceName is string && data.interfaceName.size() >= 1 && data.interfaceName.size() <= 32
+        && data.endpoint is string && data.endpoint.size() >= 1 && data.endpoint.size() <= 253
+        && data.listenPort is int && data.listenPort >= 1 && data.listenPort <= 65535
+        && data.serverPublicKey is string && data.serverPublicKey.size() == 44
+        && data.ipv4Cidr is string && data.ipv4Cidr.size() >= 7 && data.ipv4Cidr.size() <= 32
+        && data.ipv6Cidr is string && data.ipv6Cidr.size() <= 64
+        && data.ipv6Enabled is bool
+        && data.dns is string && data.dns.size() <= 120
+        && data.mtu is int && data.mtu >= 1200 && data.mtu <= 9000
+        && data.persistentKeepalive is int && data.persistentKeepalive >= 0 && data.persistentKeepalive <= 300
+        && data.defaultAllowedIPs is string && data.defaultAllowedIPs.size() >= 1 && data.defaultAllowedIPs.size() <= 200
+        && data.defaultConnectionLimit is int && data.defaultConnectionLimit >= 0 && data.defaultConnectionLimit <= 100
+        && data.ssoEnabled is bool
+        && data.ssoProviderName is string && data.ssoProviderName.size() <= 64
+        && data.ssoIssuerUrl is string && data.ssoIssuerUrl.size() <= 300
+        && data.ssoClientId is string && data.ssoClientId.size() <= 200
+        && data.ssoAllowedDomains is string && data.ssoAllowedDomains.size() <= 300
+        && data.ssoAutoProvision is bool
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServerSecrets(data) {
+      return data.keys().hasAll([
+          'serverPrivateKey', 'postUp', 'postDown', 'ssoClientSecret',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'serverPrivateKey', 'postUp', 'postDown', 'ssoClientSecret',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.serverPrivateKey is string && data.serverPrivateKey.size() == 44
+        && data.postUp is string && data.postUp.size() <= 500
+        && data.postDown is string && data.postDown.size() <= 500
+        && data.ssoClientSecret is string && data.ssoClientSecret.size() <= 256
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIpPool(data) {
+      return data.keys().hasAll(['nextHostOffset', 'releasedOffsets', 'updatedAt'])
+        && data.keys().hasOnly(['nextHostOffset', 'releasedOffsets', 'updatedAt'])
+        && data.nextHostOffset is int && data.nextHostOffset >= 2 && data.nextHostOffset <= 254
+        && data.releasedOffsets is list && data.releasedOffsets.size() <= 250
+        && (data.releasedOffsets.size() == 0 || data.releasedOffsets[0] is int)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerEmail', 'ownerName', 'name', 'enabled',
+          'hostOffset', 'ipv4Address', 'ipv6Address', 'publicKey',
+          'privateKey', 'presharedKey', 'allowedIPs', 'dns',
+          'persistentKeepalive', 'notes', 'transferRx', 'transferTx',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerEmail', 'ownerName', 'name', 'enabled',
+          'hostOffset', 'ipv4Address', 'ipv6Address', 'publicKey',
+          'privateKey', 'presharedKey', 'allowedIPs', 'dns',
+          'persistentKeepalive', 'notes', 'transferRx', 'transferTx',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 64
+        && data.enabled is bool
+        && data.hostOffset is int && data.hostOffset >= 2 && data.hostOffset <= 254
+        && data.ipv4Address is string && data.ipv4Address.size() >= 7 && data.ipv4Address.size() <= 32
+        && data.ipv6Address is string && data.ipv6Address.size() <= 64
+        && data.publicKey is string && data.publicKey.size() == 44
+        && data.privateKey is string && data.privateKey.size() == 44
+        && data.presharedKey is string && data.presharedKey.size() <= 44
+        && data.allowedIPs is string && data.allowedIPs.size() >= 1 && data.allowedIPs.size() <= 200
+        && data.dns is string && data.dns.size() <= 120
+        && data.persistentKeepalive is int && data.persistentKeepalive >= 0 && data.persistentKeepalive <= 300
+        && data.notes is string && data.notes.size() <= 240
+        && data.transferRx is number && data.transferRx >= 0
+        && data.transferTx is number && data.transferTx >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorEmail', 'action', 'target', 'detail', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorEmail', 'action', 'target', 'detail', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
+        && data.target is string && data.target.size() <= 128
+        && data.detail is string && data.detail.size() <= 280
+        && data.createdAt is timestamp;
+    }
+
+    // Connection test document
+    match /test/{docId} {
+      allow get: if isSignedIn();
+    }
+
+    // Public Auth Configuration (non-sensitive login screen switches only)
+    match /auth_config/{configId} {
+      allow get: if configId == 'public';
+      allow list: if false;
+      allow create, update: if configId == 'public'
+        && isAdmin()
+        && isValidAuthPublicConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Users Collection (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastLoginAt == request.time
+        && (
+          // Root bootstrap admin (SSO) or one-time default local admin
+          (
+            (isBootstrapAdmin() || isDefaultLocalAdminBootstrap())
+            && incoming().uid == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().status == 'active'
+            && incoming().connectionCount == 0
+          ) ||
+          // Admin creating a local user profile
+          (
+            isAdmin()
+            && incoming().connectionCount == 0
+          ) ||
+          // Email-verified SSO user self-provisioning (with optional invite)
+          (
+            isEmailVerified()
+            && isOwner(userId)
+            && incoming().email == request.auth.token.email
+            && incoming().status == 'active'
+            && incoming().connectionCount == 0
+            && (
+              (
+                !('inviteId' in incoming())
+                && incoming().role == 'user'
+                && (
+                  (exists(/databases/$(database)/documents/settings/server)
+                    && incoming().maxConnections == get(/databases/$(database)/documents/settings/server).data.defaultConnectionLimit)
+                  || (!exists(/databases/$(database)/documents/settings/server) && incoming().maxConnections == 4)
+                )
+              ) || (
+                'inviteId' in incoming()
+                && isValidId(incoming().inviteId)
+                && exists(/databases/$(database)/documents/invites/$(incoming().inviteId))
+                && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.claimed == false
+                && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == request.auth.token.email
+                && incoming().role == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role
+                && incoming().maxConnections == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.maxConnections
+              )
+            )
+          ) ||
+          // Local password user self-registration (only when explicitly enabled by admin)
+          (
+            isPasswordAuth()
+            && isOwner(userId)
+            && !('inviteId' in incoming())
+            && incoming().email == request.auth.token.email
+            && incoming().role == 'user'
+            && incoming().status == 'active'
+            && incoming().connectionCount == 0
+            && exists(/databases/$(database)/documents/auth_config/public)
+            && get(/databases/$(database)/documents/auth_config/public).data.localAuthEnabled == true
+            && get(/databases/$(database)/documents/auth_config/public).data.localSelfRegisterEnabled == true
+            && (
+              (exists(/databases/$(database)/documents/settings/server)
+                && incoming().maxConnections == get(/databases/$(database)/documents/settings/server).data.defaultConnectionLimit)
+              || (!exists(/databases/$(database)/documents/settings/server) && incoming().maxConnections == 4)
+            )
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin can modify role, status, maxConnections, connectionCount, etc.
+          isAdmin() ||
+          // Tier 2a: Owner updating own login timestamp / display profile
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'lastLoginAt', 'updatedAt'])
+            && incoming().lastLoginAt == request.time
+          ) ||
+          // Tier 2b: Owner atomically incrementing/decrementing connectionCount alongside client create/delete
+          (
+            isOwner(userId)
+            && existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['connectionCount', 'updatedAt'])
+            && (
+              (incoming().connectionCount == existing().connectionCount + 1 && incoming().connectionCount <= existing().maxConnections) ||
+              (incoming().connectionCount == existing().connectionCount - 1 && incoming().connectionCount >= 0)
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // Admin Grants Collection
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidAdminGrant(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isEmailVerified()
+            && isOwner(userId)
+            && existsAfter(/databases/$(database)/documents/users/$(userId))
+            && getAfter(/databases/$(database)/documents/users/$(userId)).data.role == 'admin'
+          )
+        );
+
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // Pre-provisioned SSO User Invites (email-verified SSO only)
+    match /invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isEmailVerified() && resource.data.email == request.auth.token.email));
+      allow list: if isAdmin() || (isEmailVerified() && resource.data.email == request.auth.token.email);
+
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().claimed == false
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(inviteId)
+        && isEmailVerified()
+        && isValidInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().claimed == false
+            && existing().email == request.auth.token.email
+            && incoming().claimed == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // Settings Collection ('server' public settings + 'ipPool' allocator)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if false;
+
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && (
+          (settingId == 'server' && isValidServerSettings(incoming()) && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time) ||
+          (settingId == 'ipPool' && isValidIpPool(incoming()) && incoming().updatedAt == request.time)
+        );
+
+      allow update: if isValidId(settingId)
+        && isVerified()
+        && incoming().updatedAt == request.time
+        && (
+          (
+            settingId == 'server'
+            && isAdmin()
+            && isValidServerSettings(incoming())
+            && incoming().updatedBy == request.auth.uid
+          ) ||
+          (
+            settingId == 'ipPool'
+            && isValidIpPool(incoming())
+            && (
+              isAdmin() ||
+              (
+                exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['nextHostOffset', 'releasedOffsets', 'updatedAt'])
+                && (
+                  (incoming().nextHostOffset == existing().nextHostOffset + 1 && incoming().releasedOffsets == existing().releasedOffsets) ||
+                  (incoming().nextHostOffset == existing().nextHostOffset && incoming().releasedOffsets.size() == existing().releasedOffsets.size() - 1) ||
+                  (incoming().nextHostOffset == existing().nextHostOffset && incoming().releasedOffsets.size() == existing().releasedOffsets.size() + 1)
+                )
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Private Server Secrets (Server Private Key, PostUp/Down, OIDC Client Secret)
+    match /settings_private/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(settingId)
+        && settingId == 'server'
+        && isAdmin()
+        && isValidServerSecrets(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // WireGuard Clients Collection
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isVerified() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isValidId(clientId)
+        && isVerified()
+        && isValidClient(incoming())
+        && incoming().id == clientId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && exists(/databases/$(database)/documents/users/$(incoming().ownerId))
+          ) ||
+          (
+            incoming().ownerId == request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.connectionCount
+               < get(/databases/$(database)/documents/users/$(request.auth.uid)).data.maxConnections
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.connectionCount
+               == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.connectionCount + 1
+          )
+        );
+
+      allow update: if isValidId(clientId)
+        && isVerified()
+        && isValidClient(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'enabled', 'allowedIPs', 'dns', 'persistentKeepalive',
+              'notes', 'publicKey', 'privateKey', 'presharedKey', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(clientId)
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.connectionCount
+               == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.connectionCount - 1
+          )
+        );
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}
