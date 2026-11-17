@@ -5,13 +5,13 @@ FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 COPY package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+RUN if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --no-audit --no-fund --legacy-peer-deps; fi
 COPY . .
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runner
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     wireguard-tools \
     iptables \
     iproute2 \
@@ -29,7 +29,7 @@ ENV NODE_ENV=production \
     WIREGATE_DATA_DIR=/app/data
 
 COPY package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi && npm cache clean --force
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --legacy-peer-deps; else npm install --omit=dev --no-audit --no-fund --legacy-peer-deps; fi && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY firebase-applet-config.json ./firebase-applet-config.json
