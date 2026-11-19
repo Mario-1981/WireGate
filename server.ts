@@ -36,57 +36,106 @@ import { getWireGuardRuntimeStatus, syncWireGuardRuntime } from './server/wgRunt
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '..') : __dirname;
 const PORT = Number(process.env.PORT) || 3000;
-const BOOTSTRAP_ADMIN_EMAIL = 'guenther.mario@gmail.com';
 
-// Load Firebase projectId for verifying Google SSO ID tokens
-let firebaseProjectId = '';
-try {
-  const fbCfgPath = path.resolve(APP_ROOT, 'firebase-applet-config.json');
-  if (fs.existsSync(fbCfgPath)) {
-    const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf-8')) as { projectId?: string };
-    firebaseProjectId = fbCfg.projectId || '';
-  }
-} catch {
-  firebaseProjectId = '';
+// ============================================================================
+// Standard OpenID Connect (OIDC) Discovery, PKCE & JWKS Verification (Zero Cloud Dependencies)
+// ============================================================================
+interface OidcDiscoveryDoc {
+  issuer?: string;
+  authorization_endpoint?: string;
+  token_endpoint?: string;
+  userinfo_endpoint?: string;
+  jwks_uri?: string;
 }
 
-// Cached Google X.509 certificates for Firebase ID token verification
-let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+interface PendingOidcAuth {
+  state: string;
+  codeVerifier: string;
+  redirectUri: string;
+  issuerUrl: string;
+  clientId: string;
+  expiresAt: number;
+}
 
-async function getGoogleFirebaseCerts(): Promise<Record<string, string>> {
-  if (cachedCerts && Date.now() < cachedCerts.expiresAt) {
-    return cachedCerts.certs;
+const pendingOidcStates = new Map<string, PendingOidcAuth>();
+const discoveryCache = new Map<string, { doc: OidcDiscoveryDoc; expiresAt: number }>();
+const jwksCache = new Map<string, { keys: crypto.JsonWebKey[]; expiresAt: number }>();
+
+function cleanupExpiredOidcStates(): void {
+  const now = Date.now();
+  for (const [key, entry] of pendingOidcStates.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingOidcStates.delete(key);
+    }
   }
-  const res = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
+}
+
+async function fetchOidcDiscovery(issuerUrl: string): Promise<OidcDiscoveryDoc> {
+  const normalized = issuerUrl.replace(/\/+$/, '');
+  const cached = discoveryCache.get(normalized);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.doc;
+  }
+  const res = await fetch(`${normalized}/.well-known/openid-configuration`);
   if (!res.ok) {
-    throw new Error('Google Signatur-Zertifikate konnten nicht abgerufen werden.');
+    throw new Error(`OIDC Discovery fehlgeschlagen (${res.status}) für ${normalized}.`);
   }
-  const certs = (await res.json()) as Record<string, string>;
-  const cacheControl = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : 3600;
-  cachedCerts = {
-    certs,
-    expiresAt: Date.now() + maxAgeSec * 1000,
-  };
-  return certs;
+  const doc = (await res.json()) as OidcDiscoveryDoc;
+  discoveryCache.set(normalized, { doc, expiresAt: Date.now() + 10 * 60 * 1000 });
+  return doc;
 }
 
-interface VerifiedFirebaseToken {
-  uid: string;
+async function fetchJwksKeys(jwksUri: string): Promise<crypto.JsonWebKey[]> {
+  const cached = jwksCache.get(jwksUri);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.keys;
+  }
+  const res = await fetch(jwksUri);
+  if (!res.ok) {
+    throw new Error(`JWKS-Schlüssel konnten nicht abgerufen werden (${res.status}).`);
+  }
+  const body = (await res.json()) as { keys?: crypto.JsonWebKey[] };
+  const keys = Array.isArray(body.keys) ? body.keys : [];
+  jwksCache.set(jwksUri, { keys, expiresAt: Date.now() + 15 * 60 * 1000 });
+  return keys;
+}
+
+function getNodeVerifyAlg(jwtAlg: string): { alg: string | null; dsaEncoding?: 'ieee-p1363' } | null {
+  switch (jwtAlg) {
+    case 'RS256':
+      return { alg: 'RSA-SHA256' };
+    case 'RS384':
+      return { alg: 'RSA-SHA384' };
+    case 'RS512':
+      return { alg: 'RSA-SHA512' };
+    case 'ES256':
+      return { alg: 'SHA256', dsaEncoding: 'ieee-p1363' };
+    case 'ES384':
+      return { alg: 'SHA384', dsaEncoding: 'ieee-p1363' };
+    case 'ES512':
+      return { alg: 'SHA512', dsaEncoding: 'ieee-p1363' };
+    case 'EdDSA':
+      return { alg: null };
+    default:
+      return null;
+  }
+}
+
+interface VerifiedOidcClaims {
+  sub: string;
   email: string;
-  emailVerified: boolean;
   name?: string;
   picture?: string;
-  providerId: string;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
+async function verifyOidcIdToken(
+  idToken: string,
+  expectedClientId: string,
+  discovery: OidcDiscoveryDoc
+): Promise<Partial<VerifiedOidcClaims>> {
   const segments = idToken.split('.');
   if (segments.length !== 3) {
-    throw new Error('Ungültiges Firebase ID-Token.');
+    throw new Error('Ungültiges OIDC ID-Token Format.');
   }
   const [headerB64, payloadB64, sigB64] = segments;
   const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf-8')) as {
@@ -94,57 +143,66 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
     kid?: string;
   };
   const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
-    aud?: string;
+    aud?: string | string[];
     iss?: string;
     sub?: string;
     exp?: number;
-    iat?: number;
     email?: string;
-    email_verified?: boolean;
     name?: string;
+    preferred_username?: string;
     picture?: string;
-    firebase?: { sign_in_provider?: string };
   };
 
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Ungültiger JWT-Algorithmus.');
+  if (!header.alg) {
+    throw new Error('JWT-Header enthält keinen Algorithmus.');
   }
-  const certs = await getGoogleFirebaseCerts();
-  const cert = certs[header.kid];
-  if (!cert) {
-    throw new Error('Unbekannte Signatur-Key-ID.');
+  const algSpec = getNodeVerifyAlg(header.alg);
+  if (!algSpec) {
+    throw new Error(`Nicht unterstützter OIDC Signatur-Algorithmus: ${header.alg}`);
   }
 
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  const isValidSig = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
-  if (!isValidSig) {
-    throw new Error('Ungültige Token-Signatur.');
+  if (discovery.jwks_uri) {
+    const keys = await fetchJwksKeys(discovery.jwks_uri);
+    const matchingKey = header.kid
+      ? keys.find((k) => (k as { kid?: string }).kid === header.kid)
+      : keys.find((k) => !(k as { use?: string }).use || (k as { use?: string }).use === 'sig');
+    if (!matchingKey) {
+      throw new Error('Passender öffentlicher JWKS-Schlüssel für ID-Token nicht gefunden.');
+    }
+    const pubKey = crypto.createPublicKey({ key: matchingKey, format: 'jwk' });
+    const data = Buffer.from(`${headerB64}.${payloadB64}`);
+    const sig = Buffer.from(sigB64, 'base64url');
+    const valid = algSpec.dsaEncoding
+      ? crypto.verify(algSpec.alg, data, { key: pubKey, dsaEncoding: algSpec.dsaEncoding }, sig)
+      : crypto.verify(algSpec.alg, data, pubKey, sig);
+    if (!valid) {
+      throw new Error('Ungültige OIDC ID-Token Signatur.');
+    }
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!payload.exp || payload.exp <= nowSec) {
-    throw new Error('SSO-Token ist abgelaufen.');
+  if (payload.exp && payload.exp <= nowSec - 60) {
+    throw new Error('OIDC ID-Token ist abgelaufen.');
   }
-  if (firebaseProjectId) {
-    if (
-      payload.aud !== firebaseProjectId ||
-      payload.iss !== `https://securetoken.google.com/${firebaseProjectId}`
-    ) {
-      throw new Error('Token gehört nicht zu diesem Projekt.');
+  if (discovery.issuer && payload.iss) {
+    const normExp = discovery.issuer.replace(/\/+$/, '');
+    const normGot = payload.iss.replace(/\/+$/, '');
+    if (normExp !== normGot) {
+      throw new Error('OIDC Issuer stimmt nicht überein.');
     }
   }
-  if (!payload.sub || !payload.email || !payload.email_verified) {
-    throw new Error('Verifizierte E-Mail-Adresse erforderlich.');
+  if (payload.aud) {
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audList.includes(expectedClientId)) {
+      throw new Error('OIDC Token Audience (aud) stimmt nicht mit der Client-ID überein.');
+    }
   }
 
   return {
-    uid: payload.sub,
-    email: payload.email.trim().toLowerCase(),
-    emailVerified: true,
-    name: payload.name,
+    sub: payload.sub,
+    email: payload.email?.trim().toLowerCase(),
+    name: payload.name || payload.preferred_username,
     picture: payload.picture,
-    providerId: payload.firebase?.sign_in_provider || 'google.com',
   };
 }
 
@@ -217,6 +275,41 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'wiregate-control-plane' });
+  });
+
+  // Public Custom Locale Loader: loads drop-in JSON language packs from <WIREGATE_DATA_DIR>/locales/*.json
+  app.get('/api/locales', (_req, res) => {
+    const dataDir = process.env.WIREGATE_DATA_DIR
+      ? path.resolve(process.env.WIREGATE_DATA_DIR)
+      : path.resolve(APP_ROOT, 'data');
+    const localesDir = path.join(dataDir, 'locales');
+    const locales: Array<{ code: string; content: Record<string, unknown> }> = [];
+
+    try {
+      if (fs.existsSync(localesDir) && fs.statSync(localesDir).isDirectory()) {
+        const entries = fs.readdirSync(localesDir);
+        for (const filename of entries) {
+          if (!filename.toLowerCase().endsWith('.json')) continue;
+          const code = filename.slice(0, -5).trim().toLowerCase();
+          if (!/^[a-z]{2,8}(-[a-z0-9]{2,8})?$/.test(code)) continue;
+          const fullPath = path.join(localesDir, filename);
+          const stat = fs.statSync(fullPath);
+          if (!stat.isFile() || stat.size > 262144) continue;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              locales.push({ code, content: parsed as Record<string, unknown> });
+            }
+          } catch {
+            // Skip malformed JSON locale files without breaking the app
+          }
+        }
+      }
+    } catch {
+      // Ignore filesystem errors if locales directory does not exist yet
+    }
+
+    res.json({ localesDir, locales });
   });
 
   // Public Auth Configuration for Login Screen & First-Run Setup Wizard
@@ -536,8 +629,8 @@ async function startServer() {
     res.json({ ok: true, user: toPublicUser(db, actor) });
   });
 
-  // Google SSO Login (verifies Firebase Google ID token against Google certs)
-  app.post('/api/auth/sso/google', async (req, res) => {
+  // OpenID Connect (OIDC) Authorization Code Exchange (Self-Hosted / Open Source)
+  app.post('/api/auth/sso/oidc/exchange', async (req, res) => {
     try {
       const db = loadDb();
       if (isInitialSetupRequired(db)) {
@@ -546,25 +639,113 @@ async function startServer() {
         });
         return;
       }
-      const { idToken } = req.body as { idToken?: string };
-      if (!idToken) {
-        res.status(400).json({ error: 'Firebase ID-Token fehlt.' });
-        return;
-      }
-
-      const verified = await verifyFirebaseIdToken(idToken);
-      const isBootstrap = verified.email === BOOTSTRAP_ADMIN_EMAIL;
-
-      if (!db.authConfig.ssoEnabled || !db.authConfig.googleSsoEnabled) {
+      if (!db.authConfig.ssoEnabled || !db.authConfig.oidcEnabled) {
         res.status(403).json({
-          error: 'Google SSO ist deaktiviert. Ein Administrator muss SSO zunächst unter „Auth & Audit“ aktivieren.',
+          error: 'OIDC SSO ist deaktiviert. Ein Administrator muss SSO zunächst unter „Auth & Audit“ aktivieren.',
         });
         return;
       }
 
+      const { code, state } = req.body as { code?: string; state?: string };
+      if (!code || !state) {
+        res.status(400).json({ error: 'OIDC Autorisierungscode oder State fehlt.' });
+        return;
+      }
+
+      cleanupExpiredOidcStates();
+      const pending = pendingOidcStates.get(state);
+      if (!pending || pending.expiresAt <= Date.now()) {
+        res.status(400).json({ error: 'OIDC-Anmeldesitzung ist ungültig oder abgelaufen. Bitte erneut anmelden.' });
+        return;
+      }
+      pendingOidcStates.delete(state);
+
+      const issuerUrl = db.authConfig.ssoIssuerUrl.trim();
+      const clientId = db.authConfig.ssoClientId.trim();
+      const clientSecret = db.serverSecrets.ssoClientSecret.trim();
+      if (!issuerUrl || !clientId) {
+        res.status(400).json({ error: 'OIDC Issuer-URL und Client-ID sind nicht konfiguriert.' });
+        return;
+      }
+
+      const discovery = await fetchOidcDiscovery(issuerUrl);
+      const tokenEndpoint =
+        discovery.token_endpoint || `${issuerUrl.replace(/\/+$/, '')}/protocol/openid-connect/token`;
+
+      const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: pending.redirectUri,
+        client_id: clientId,
+        code_verifier: pending.codeVerifier,
+      });
+      if (clientSecret) {
+        form.set('client_secret', clientSecret);
+      }
+
+      const tokenRes = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: form.toString(),
+      });
+
+      const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+        id_token?: string;
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenRes.ok) {
+        throw new Error(
+          tokenJson.error_description || tokenJson.error || `OIDC Token-Austausch fehlgeschlagen (${tokenRes.status}).`
+        );
+      }
+
+      let sub = '';
+      let email = '';
+      let displayName = '';
+      let picture: string | undefined;
+
+      if (tokenJson.id_token) {
+        const verified = await verifyOidcIdToken(tokenJson.id_token, clientId, discovery);
+        sub = verified.sub || '';
+        email = verified.email || '';
+        displayName = verified.name || '';
+        picture = verified.picture;
+      }
+
+      if ((!email || !sub) && tokenJson.access_token && discovery.userinfo_endpoint) {
+        const uiRes = await fetch(discovery.userinfo_endpoint, {
+          headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        });
+        if (uiRes.ok) {
+          const ui = (await uiRes.json()) as {
+            sub?: string;
+            email?: string;
+            name?: string;
+            preferred_username?: string;
+            picture?: string;
+          };
+          sub = sub || ui.sub || '';
+          email = email || (ui.email || '').trim().toLowerCase();
+          displayName = displayName || ui.name || ui.preferred_username || '';
+          picture = picture || ui.picture;
+        }
+      }
+
+      if (!sub || !email) {
+        throw new Error('OIDC-Provider hat kein gültiges Subjekt (sub) oder keine E-Mail-Adresse geliefert.');
+      }
+
+      const providerLabel = db.authConfig.ssoProviderName || 'OIDC';
+      const oidcUid = `oidc_${crypto.createHash('sha256').update(`${issuerUrl}|${sub}`).digest('hex').slice(0, 24)}`;
       const now = new Date().toISOString();
+
       let user = db.users.find(
-        (u) => u.uid === verified.uid || u.email.toLowerCase() === verified.email
+        (u) => u.uid === oidcUid || u.email.toLowerCase() === email
       );
 
       if (user) {
@@ -572,18 +753,18 @@ async function startServer() {
           res.status(403).json({ error: 'Dieses Benutzerkonto ist gesperrt.' });
           return;
         }
-        user.displayName = (verified.name || user.displayName).slice(0, 100);
-        if (verified.picture) user.photoURL = verified.picture;
+        user.displayName = (displayName || user.displayName).slice(0, 100);
+        if (picture) user.photoURL = picture;
         user.lastLoginAt = now;
         user.updatedAt = now;
-        appendAuditLog(db, user.uid, user.email, 'SSO_LOGIN', user.uid, `Anmeldung über Google SSO`);
+        appendAuditLog(db, user.uid, user.email, 'SSO_LOGIN', user.uid, `Anmeldung über ${providerLabel}`);
         saveDb(db);
       } else {
         const invite = db.invites.find(
-          (i) => i.email.toLowerCase() === verified.email && !i.claimed
+          (i) => i.email.toLowerCase() === email && !i.claimed
         );
 
-        if (!isBootstrap && !invite && !db.serverSettings.ssoAutoProvision) {
+        if (!invite && !db.serverSettings.ssoAutoProvision) {
           res.status(403).json({
             error: 'Automatische SSO-Registrierung ist deaktiviert. Bitte wende dich an einen Administrator.',
           });
@@ -594,29 +775,29 @@ async function startServer() {
           .split(',')
           .map((d) => d.trim().toLowerCase())
           .filter(Boolean);
-        const domain = verified.email.split('@')[1] || '';
-        if (!isBootstrap && !invite && allowedDomains.length > 0 && !allowedDomains.includes(domain)) {
+        const domain = email.split('@')[1] || '';
+        if (!invite && allowedDomains.length > 0 && !allowedDomains.includes(domain)) {
           res.status(403).json({
             error: `Die Domain "@${domain}" ist für SSO nicht freigegeben.`,
           });
           return;
         }
 
-        const role: UserRole = isBootstrap ? 'admin' : invite?.role || 'user';
+        const role: UserRole = invite?.role || 'user';
         const maxConnections = invite
           ? invite.maxConnections
           : db.serverSettings.defaultConnectionLimit;
 
         user = {
-          uid: verified.uid,
-          username: verified.email,
-          email: verified.email,
-          displayName: (verified.name || verified.email.split('@')[0]).slice(0, 100),
-          photoURL: verified.picture,
+          uid: oidcUid,
+          username: email,
+          email,
+          displayName: (displayName || email.split('@')[0]).slice(0, 100),
+          photoURL: picture,
           role,
           status: 'active',
           maxConnections,
-          ssoProvider: 'google.com',
+          ssoProvider: 'oidc',
           lastLoginAt: now,
           createdAt: now,
           updatedAt: now,
@@ -632,7 +813,7 @@ async function startServer() {
           user.email,
           'SSO_FIRST_LOGIN',
           user.uid,
-          `Erstanmeldung über Google SSO (Gruppe: ${role}, Limit: ${maxConnections})`
+          `Erstanmeldung über ${providerLabel} (Gruppe: ${role}, Limit: ${maxConnections})`
         );
         saveDb(db);
       }
@@ -646,7 +827,7 @@ async function startServer() {
       });
     } catch (err) {
       res.status(401).json({
-        error: err instanceof Error ? err.message : 'Google SSO Verifizierung fehlgeschlagen.',
+        error: err instanceof Error ? err.message : 'OIDC SSO Anmeldung fehlgeschlagen.',
       });
     }
   });
@@ -1404,51 +1585,71 @@ async function startServer() {
     });
   });
 
-  // External OIDC Authorization URL Builder
+  // OIDC Authorization URL Builder (with PKCE S256 & CSRF state)
   app.post('/api/oidc/auth-url', async (req, res) => {
     try {
-      const { issuerUrl, clientId, redirectUri, state } = req.body as {
+      const db = loadDb();
+      const { issuerUrl, clientId, redirectUri } = req.body as {
         issuerUrl?: string;
         clientId?: string;
         redirectUri?: string;
-        state?: string;
       };
 
-      if (!issuerUrl || !clientId || !redirectUri) {
-        res.status(400).json({ error: 'issuerUrl, clientId und redirectUri sind erforderlich.' });
+      const resolvedIssuer = (issuerUrl || db.authConfig.ssoIssuerUrl || '').trim();
+      const resolvedClientId = (clientId || db.authConfig.ssoClientId || '').trim();
+
+      if (!resolvedIssuer || !resolvedClientId || !redirectUri) {
+        res.status(400).json({ error: 'OIDC Issuer-URL, Client-ID und Redirect-URI sind erforderlich.' });
         return;
       }
 
-      const normalizedIssuer = issuerUrl.replace(/\/+$/, '');
+      const normalizedIssuer = resolvedIssuer.replace(/\/+$/, '');
       let authorizationEndpoint = `${normalizedIssuer}/protocol/openid-connect/auth`;
 
       try {
-        const discoveryRes = await fetch(`${normalizedIssuer}/.well-known/openid-configuration`);
-        if (discoveryRes.ok) {
-          const discovery = (await discoveryRes.json()) as { authorization_endpoint?: string };
-          if (discovery.authorization_endpoint) {
-            authorizationEndpoint = discovery.authorization_endpoint;
-          }
+        const discovery = await fetchOidcDiscovery(normalizedIssuer);
+        if (discovery.authorization_endpoint) {
+          authorizationEndpoint = discovery.authorization_endpoint;
         }
       } catch {
         // Fallback if discovery URL is unreachable
       }
 
+      cleanupExpiredOidcStates();
+      const state = crypto.randomBytes(16).toString('hex');
+      const codeVerifier = crypto.randomBytes(32).toString('base64url');
+      const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+
+      if (pendingOidcStates.size > 200) {
+        const oldestKey = pendingOidcStates.keys().next().value;
+        if (oldestKey) pendingOidcStates.delete(oldestKey);
+      }
+      pendingOidcStates.set(state, {
+        state,
+        codeVerifier,
+        redirectUri,
+        issuerUrl: normalizedIssuer,
+        clientId: resolvedClientId,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+
       const params = new URLSearchParams({
-        client_id: clientId,
+        client_id: resolvedClientId,
         redirect_uri: redirectUri,
         response_type: 'code',
         scope: 'openid profile email',
-        state: state || crypto.randomBytes(8).toString('hex'),
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
       });
 
-      res.json({ url: `${authorizationEndpoint}?${params.toString()}` });
+      res.json({ url: `${authorizationEndpoint}?${params.toString()}`, state });
     } catch (error) {
       res.status(500).json({ error: error instanceof Error ? error.message : 'OIDC URL Fehler' });
     }
   });
 
-  // OIDC Popup Callback Handler
+  // OIDC Popup / Redirect Callback Handler
   app.get(['/auth/oidc/callback', '/auth/oidc/callback/'], (req, res) => {
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const state = typeof req.query.state === 'string' ? req.query.state : '';
@@ -1460,6 +1661,14 @@ async function startServer() {
       state,
       error,
     });
+    const fallbackParams = new URLSearchParams();
+    if (error) {
+      fallbackParams.set('oidc_error', error);
+    } else if (code && state) {
+      fallbackParams.set('oidc_code', code);
+      fallbackParams.set('oidc_state', state);
+    }
+    const fallbackUrl = fallbackParams.toString() ? `/?${fallbackParams.toString()}` : '/';
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!doctype html>
@@ -1469,10 +1678,10 @@ async function startServer() {
     <p>${error ? 'SSO Anmeldung abgebrochen oder fehlgeschlagen.' : 'SSO Anmeldung erfolgreich. Dieses Fenster schließt sich automatisch.'}</p>
     <script>
       if (window.opener) {
-        window.opener.postMessage(${payload}, '*');
+        window.opener.postMessage(${payload}, window.location.origin);
         window.close();
       } else {
-        window.location.href = '/';
+        window.location.href = ${JSON.stringify(fallbackUrl)};
       }
     </script>
   </body>

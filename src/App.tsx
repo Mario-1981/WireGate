@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth';
 import {
   KeyRound,
   Lock,
@@ -12,7 +11,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './lib/firebase';
 import {
   adminApplyDefaultLimit,
   adminCreateInvite,
@@ -31,11 +29,11 @@ import {
   completeInitialSetup,
   createClient,
   deleteClient,
+  exchangeOidcCode,
   fetchAuthConfig,
   fetchClients,
   fetchSession,
   getStoredToken,
-  googleSsoLogin,
   localLogin,
   localRegister,
   logoutSession,
@@ -54,6 +52,8 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { UsersView } from './components/UsersView';
 import { ServerSettingsView } from './components/ServerSettingsView';
 import { SsoAuditView } from './components/SsoAuditView';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
+import { useI18n } from './lib/i18n';
 import type {
   ActiveView,
   AuditLog,
@@ -89,9 +89,8 @@ const FALLBACK_SERVER: ServerSettings = {
 
 const FALLBACK_AUTH_CONFIG: AuthPublicConfig = {
   ssoEnabled: false,
-  googleSsoEnabled: true,
-  oidcEnabled: false,
-  ssoProviderName: 'Google Workspace / OIDC',
+  oidcEnabled: true,
+  ssoProviderName: 'OpenID Connect (OIDC)',
   ssoIssuerUrl: '',
   ssoClientId: '',
   localAuthEnabled: true,
@@ -104,6 +103,7 @@ const FALLBACK_AUTH_CONFIG: AuthPublicConfig = {
 };
 
 export default function App() {
+  const { t } = useI18n();
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -168,7 +168,29 @@ export default function App() {
     }
   }, []);
 
-  // Bootstrap public auth configuration + restore existing session on load
+  const completeOidcLogin = useCallback(
+    async (code: string, state: string) => {
+      setAuthError(null);
+      setAuthLoading(true);
+      try {
+        const res = await exchangeOidcCode(code, state);
+        setCurrentUser(res.user);
+        setServerSettings(res.serverSettings);
+        await loadWorkspaceData(res.user);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : t('login.errOidcFailed', { error: t('login.unknownError') })
+        );
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [loadWorkspaceData, t]
+  );
+
+  // Bootstrap public auth configuration, handle OIDC redirect fallback, and restore existing session
   useEffect(() => {
     let active = true;
     async function init() {
@@ -177,6 +199,29 @@ export default function App() {
         if (active) setAuthConfig(cfg);
       } catch {
         // Keep fallback if network temporarily fails
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const oidcCode = params.get('oidc_code');
+      const oidcState = params.get('oidc_state');
+      const oidcError = params.get('oidc_error');
+
+      if (oidcError) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (active) {
+          setAuthError(t('login.errOidcFailed', { error: oidcError }));
+          setAuthReady(true);
+        }
+        return;
+      }
+
+      if (oidcCode && oidcState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (active) {
+          await completeOidcLogin(oidcCode, oidcState);
+          setAuthReady(true);
+        }
+        return;
       }
 
       if (getStoredToken()) {
@@ -200,26 +245,33 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [loadWorkspaceData]);
+  }, [completeOidcLogin, loadWorkspaceData, t]);
 
   // Listen for OIDC popup postMessage results
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
+      if (event.origin !== window.location.origin) {
         return;
       }
       if (event.data?.type === 'OIDC_AUTH_SUCCESS') {
-        setAuthError(
-          'OIDC-Autorisierungscode empfangen. Bitte schließe den OIDC-Token-Austausch über die Backend-Konfiguration ab oder melde dich per Google SSO / lokalem Konto an.'
-        );
+        const code = typeof event.data.code === 'string' ? event.data.code : '';
+        const state = typeof event.data.state === 'string' ? event.data.state : '';
+        if (code && state) {
+          void completeOidcLogin(code, state);
+        } else {
+          setAuthError(t('login.errOidcIncomplete'));
+        }
       } else if (event.data?.type === 'OIDC_AUTH_ERROR') {
-        setAuthError(`OIDC-Anmeldung fehlgeschlagen: ${event.data.error || 'Unbekannter Fehler'}`);
+        setAuthError(
+          t('login.errOidcFailed', {
+            error: event.data.error || t('login.unknownError'),
+          })
+        );
       }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, []);
+  }, [completeOidcLogin, t]);
 
   useEffect(() => {
     if (currentUser && currentUser.role !== 'admin' && activeView !== 'my-clients') {
@@ -263,23 +315,6 @@ export default function App() {
     await loadWorkspaceData(res.user);
   };
 
-  const handleGoogleLogin = async () => {
-    setAuthError(null);
-    setAuthLoading(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const idToken = await cred.user.getIdToken();
-      const res = await googleSsoLogin(idToken);
-      setCurrentUser(res.user);
-      setServerSettings(res.serverSettings);
-      await loadWorkspaceData(res.user);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google SSO Anmeldung fehlgeschlagen.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const handleOidcLogin = async () => {
     setAuthError(null);
     try {
@@ -295,11 +330,18 @@ export default function App() {
       });
       const data = (await response.json()) as { url?: string; error?: string };
       if (!response.ok || !data.url) {
-        throw new Error(data.error || 'OIDC Authorization-URL konnte nicht erstellt werden.');
+        throw new Error(data.error || t('login.errOidcUrl'));
       }
-      window.open(data.url, 'oidc_sso_popup', 'width=600,height=700');
+      const popup = window.open(data.url, 'oidc_sso_popup', 'width=600,height=700');
+      if (!popup) {
+        window.location.assign(data.url);
+      }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'OIDC-Anmeldung fehlgeschlagen.');
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : t('login.errOidcFailed', { error: t('login.unknownError') })
+      );
     }
   };
 
@@ -319,7 +361,6 @@ export default function App() {
 
   const handleSignOut = async () => {
     await logoutSession();
-    await firebaseSignOut(auth).catch(() => undefined);
     setCurrentUser(null);
     setMyClients([]);
     setAllClients([]);
@@ -340,18 +381,18 @@ export default function App() {
     myClients.length >= currentUser!.maxConnections;
 
   const viewTitleMap: Record<ActiveView, string> = {
-    'my-clients': 'Meine VPN-Verbindungen',
-    'all-clients': 'Alle Client-Verbindungen',
-    users: 'Benutzer & Gruppen',
-    server: 'WireGuard Server',
-    'sso-audit': 'Auth & Audit-Protokoll',
+    'my-clients': t('nav.titleMyClients'),
+    'all-clients': t('nav.titleAllClients'),
+    users: t('nav.titleUsers'),
+    server: t('nav.titleServer'),
+    'sso-audit': t('nav.titleSettingsAudit'),
   };
 
   const navItems = useMemo(() => {
     const items: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> = [
       {
         id: 'my-clients',
-        label: 'Meine Verbindungen',
+        label: t('nav.myClients'),
         icon: <KeyRound className="w-4 h-4 shrink-0" />,
       },
     ];
@@ -359,35 +400,35 @@ export default function App() {
       items.push(
         {
           id: 'all-clients',
-          label: 'Alle Clients',
+          label: t('nav.allClients'),
           icon: <Network className="w-4 h-4 shrink-0" />,
         },
         {
           id: 'users',
-          label: 'Benutzer & Gruppen',
+          label: t('nav.users'),
           icon: <Users className="w-4 h-4 shrink-0" />,
         },
         {
           id: 'server',
-          label: 'WireGuard Server',
+          label: t('nav.server'),
           icon: <Server className="w-4 h-4 shrink-0" />,
         },
         {
           id: 'sso-audit',
-          label: 'Auth & Audit',
+          label: t('nav.settingsAudit'),
           icon: <Shield className="w-4 h-4 shrink-0" />,
         }
       );
     }
     return items;
-  }, [isAdmin]);
+  }, [isAdmin, t]);
 
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="bg-white border border-slate-200 rounded-xl px-8 py-6 text-center space-y-2">
-          <div className="font-display text-base font-semibold text-slate-900">WireGate</div>
-          <p className="text-sm text-slate-500">Sitzung wird geprüft...</p>
+          <div className="font-display text-base font-semibold text-slate-900">{t('app.name')}</div>
+          <p className="text-sm text-slate-500">{t('app.checkingSession')}</p>
         </div>
       </div>
     );
@@ -408,7 +449,6 @@ export default function App() {
         authConfig={authConfig}
         onLocalLogin={handleLocalLogin}
         onLocalRegister={handleLocalRegister}
-        onGoogleLogin={handleGoogleLogin}
         onOidcLogin={handleOidcLogin}
         loading={authLoading}
         error={authError}
@@ -421,11 +461,10 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 space-y-4">
           <h1 className="font-display text-lg font-semibold text-slate-900">
-            Benutzerkonto gesperrt
+            {t('app.accountSuspendedTitle')}
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Dein Konto (<span className="font-mono text-slate-800">{currentUser.email}</span>) wurde von einem Administrator deaktiviert.
-            Bitte wende dich an die IT-Administration.
+            {t('app.accountSuspendedText', { email: currentUser.email })}
           </p>
           <button
             type="button"
@@ -433,7 +472,7 @@ export default function App() {
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            <span>Abmelden</span>
+            <span>{t('app.signOut')}</span>
           </button>
         </div>
       </div>
@@ -483,14 +522,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              aria-label="Menü schließen"
+              aria-label={t('app.closeMenu')}
               className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <nav className="p-3 space-y-1" aria-label="Hauptnavigation">
+          <nav className="p-3 space-y-1" aria-label={t('app.mainNavigation')}>
             {navItems.map((item) => {
               const isActive = activeView === item.id;
               return (
@@ -535,7 +574,7 @@ export default function App() {
                 {currentUser.displayName}
               </div>
               <div className="text-xs text-slate-500 truncate">
-                {currentUser.role === 'admin' ? 'Admin-Gruppe' : 'User-Gruppe'}
+                {currentUser.role === 'admin' ? t('app.adminGroup') : t('app.userGroup')}
                 <span aria-hidden="true"> · </span>
                 <span className="font-mono tabular-nums">
                   {myClients.length}/{currentUser.maxConnections}
@@ -543,6 +582,8 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          <LanguageSwitcher className="w-full" />
 
           <div className="space-y-1.5">
             {currentUser.ssoProvider === 'local' && (
@@ -552,7 +593,7 @@ export default function App() {
                 className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Passwort ändern</span>
+                <span>{t('app.changePassword')}</span>
               </button>
             )}
 
@@ -562,7 +603,7 @@ export default function App() {
               className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Abmelden</span>
+              <span>{t('app.signOut')}</span>
             </button>
           </div>
         </div>
@@ -575,13 +616,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Menü öffnen"
+              aria-label={t('app.openMenu')}
               className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">WireGate</span>
+              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">{t('app.name')}</span>
               <span className="text-slate-300 hidden sm:inline" aria-hidden="true">/</span>
               <h1 className="font-display font-semibold text-slate-900 truncate">
                 {viewTitleMap[activeView]}
@@ -597,7 +638,7 @@ export default function App() {
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>Neue Verbindung</span>
+              <span>{t('app.newConnection')}</span>
             </button>
           )}
         </header>
@@ -606,7 +647,7 @@ export default function App() {
           {currentUser.mustChangePassword && !pwBannerDismissed && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs sm:text-sm text-amber-900">
-                Du bist aktuell mit dem Standard-Passwort für <span className="font-mono font-semibold">{currentUser.username}</span> angemeldet. Bitte ändere dein Passwort zeitnah.
+                {t('app.defaultPasswordBanner', { username: currentUser.username })}
               </p>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -614,14 +655,14 @@ export default function App() {
                   onClick={() => setChangePwModalOpen(true)}
                   className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-800 rounded-lg hover:bg-amber-900 cursor-pointer whitespace-nowrap"
                 >
-                  Passwort ändern
+                  {t('app.changePassword')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setPwBannerDismissed(true)}
                   className="px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 rounded-lg cursor-pointer whitespace-nowrap"
                 >
-                  Später
+                  {t('app.later')}
                 </button>
               </div>
             </div>

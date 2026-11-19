@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   onClose,
   onChangePassword,
 }) => {
+  const { t } = useI18n();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -27,11 +29,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     setError(null);
 
     if (newPassword.length < minLength) {
-      setError(`Das neue Passwort muss mindestens ${minLength} Zeichen lang sein.`);
+      setError(t('password.errMinLength', { min: minLength }));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('Die neuen Passwörter stimmen nicht überein.');
+      setError(t('password.errMismatch'));
       return;
     }
 
@@ -43,7 +45,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       setConfirmPassword('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passwort konnte nicht geändert werden.');
+      setError(err instanceof Error ? err.message : t('password.errFailed'));
     } finally {
       setSaving(false);
     }
@@ -59,12 +61,12 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 id="change-pw-title" className="font-display text-base font-semibold text-slate-900">
-            Passwort ändern
+            {t('password.title')}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Modal schließen"
+            aria-label={t('password.closeModal')}
             className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -80,7 +82,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
           <div>
             <label htmlFor="pw-current" className="block text-xs font-medium text-slate-700 mb-1">
-              Aktuelles Passwort
+              {t('password.currentLabel')}
             </label>
             <input
               id="pw-current"
@@ -95,7 +97,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
           <div>
             <label htmlFor="pw-new" className="block text-xs font-medium text-slate-700 mb-1">
-              Neues Passwort (min. {minLength} Zeichen)
+              {t('password.newLabel', { min: minLength })}
             </label>
             <input
               id="pw-new"
@@ -111,7 +113,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
           <div>
             <label htmlFor="pw-confirm" className="block text-xs font-medium text-slate-700 mb-1">
-              Neues Passwort bestätigen
+              {t('password.confirmLabel')}
             </label>
             <input
               id="pw-confirm"
@@ -131,14 +133,14 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
-              Abbrechen
+              {t('password.cancel')}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
             >
-              {saving ? 'Speichert...' : 'Passwort speichern'}
+              {saving ? t('password.saving') : t('password.save')}
             </button>
           </div>
         </form>

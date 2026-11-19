@@ -9,9 +9,9 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import {
   buildClientConfig,
-  formatGermanDate,
   sanitizeFilename,
   triggerFileDownload,
 } from '../lib/wireguard';
@@ -44,6 +44,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   onToggleEnabled,
   onDelete,
 }) => {
+  const { t, formatDate } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
   const [ownerFilter, setOwnerFilter] = useState<string>('all');
@@ -114,7 +115,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500 mb-1">
-            {mode === 'mine' ? 'Mein Verbindungskontingent' : 'Gesamte Client-Verbindungen'}
+            {mode === 'mine' ? t('clients.myQuota') : t('clients.totalClients')}
           </div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
             {mode === 'mine'
@@ -141,27 +142,27 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Aktive Konfigurationen</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('clients.activeConfigs')}</div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
             {activeCount}
           </div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            {clients.length - activeCount} deaktiviert
+            {t('clients.disabledCount', { count: clients.length - activeCount })}
           </div>
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Server-Endpunkt</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('clients.serverEndpoint')}</div>
           <div className="font-mono text-sm font-semibold text-slate-900 truncate mt-1.5">
             {server.endpoint || '—'}:{server.listenPort}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Interface {server.interfaceName} · MTU {server.mtu}
+            {t('clients.interfaceMeta', { iface: server.interfaceName, mtu: server.mtu })}
           </div>
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Tunnel-Subnetze</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('clients.tunnelSubnets')}</div>
           <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-1.5">
             {server.ipv4Cidr}
           </div>
@@ -176,8 +177,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       {mode === 'mine' && quotaReached && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <p className="text-sm text-amber-900">
-            Dein Limit von <span className="font-semibold tabular-nums">{currentUser.maxConnections}</span> Verbindungen ist erreicht.
-            Lösche eine ungenutzte Verbindung oder bitte einen Administrator um Erhöhung deines Kontingents.
+            {t('clients.quotaReached', { limit: currentUser.maxConnections })}
           </p>
         </div>
       )}
@@ -193,9 +193,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
-                  mode === 'all'
-                    ? 'Nach Name, IP, PublicKey oder Benutzer suchen...'
-                    : 'Nach Gerätename, IP oder PublicKey suchen...'
+                  mode === 'all' ? t('clients.searchAll') : t('clients.searchMine')
                 }
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-700"
               />
@@ -204,9 +202,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
               {(
                 [
-                  { id: 'all', label: 'Alle' },
-                  { id: 'active', label: 'Aktiv' },
-                  { id: 'disabled', label: 'Deaktiviert' },
+                  { id: 'all', label: t('clients.filterAll') },
+                  { id: 'active', label: t('clients.filterActive') },
+                  { id: 'disabled', label: t('clients.filterDisabled') },
                 ] as const
               ).map((tab) => (
                 <button
@@ -228,10 +226,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
               <select
                 value={ownerFilter}
                 onChange={(e) => setOwnerFilter(e.target.value)}
-                aria-label="Nach Benutzer filtern"
+                aria-label={t('clients.filterByOwner')}
                 className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-emerald-700"
               >
-                <option value="all">Alle Benutzer ({allUsers.length})</option>
+                <option value="all">{t('clients.allUsers', { count: allUsers.length })}</option>
                 {allUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
                     {u.displayName} ({u.email})
@@ -248,7 +246,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
-            <span>Neue Verbindung</span>
+            <span>{t('clients.newConnection')}</span>
           </button>
         </div>
 
@@ -268,14 +266,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         ) : filteredClients.length === 0 ? (
           <div className="p-12 text-center">
             <h3 className="font-display text-base font-semibold text-slate-900 mb-1">
-              {clients.length === 0
-                ? 'Noch keine VPN-Verbindungen vorhanden'
-                : 'Keine passenden Verbindungen gefunden'}
+              {clients.length === 0 ? t('clients.emptyTitle') : t('clients.noMatchTitle')}
             </h3>
             <p className="text-sm text-slate-500 max-w-md mx-auto mb-5">
               {clients.length === 0
-                ? 'Erstelle deine erste WireGuard-Verbindung, um eine Konfigurationsdatei (.conf) und einen QR-Code für dein Gerät zu erhalten.'
-                : 'Passe deine Suchbegriffe oder Statusfilter an, um weitere Clients anzuzeigen.'}
+                ? t('clients.emptyDescription')
+                : t('clients.noMatchDescription')}
             </p>
             {clients.length === 0 && !(mode === 'mine' && quotaReached) && (
               <button
@@ -284,7 +280,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
-                <span>Erste Verbindung erstellen</span>
+                <span>{t('clients.createFirst')}</span>
               </button>
             )}
           </div>
@@ -293,12 +289,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Gerät &amp; Metadaten</th>
-                  {mode === 'all' && <th className="py-3 px-4">Benutzer</th>}
-                  <th className="py-3 px-4">Tunnel-IP</th>
-                  <th className="py-3 px-4">Public Key</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Aktionen</th>
+                  <th className="py-3 px-4">{t('clients.colDevice')}</th>
+                  {mode === 'all' && <th className="py-3 px-4">{t('clients.colUser')}</th>}
+                  <th className="py-3 px-4">{t('clients.colTunnelIp')}</th>
+                  <th className="py-3 px-4">{t('clients.colPublicKey')}</th>
+                  <th className="py-3 px-4">{t('clients.colStatus')}</th>
+                  <th className="py-3 px-4 text-right">{t('clients.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -311,7 +307,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                       <td className="py-3.5 px-4 align-middle">
                         <div className="font-medium text-slate-900">{client.name}</div>
                         <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                          <span>Erstellt {formatGermanDate(client.createdAt)}</span>
+                          <span>{t('clients.createdAt', { date: formatDate(client.createdAt) })}</span>
                           {client.notes && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -335,7 +331,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                         )}
                         {server.ipv6Enabled && client.ipv6RoutedSubnets && (
                           <div className="text-emerald-800 mt-0.5">
-                            Subnetz: {client.ipv6RoutedSubnets}
+                            {t('clients.subnetPrefix', { subnets: client.ipv6RoutedSubnets })}
                           </div>
                         )}
                       </td>
@@ -346,8 +342,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopyKey(client)}
-                            title="Public Key kopieren"
-                            aria-label="Public Key kopieren"
+                            title={t('clients.copyPublicKey')}
+                            aria-label={t('clients.copyPublicKey')}
                             className="p-1 text-slate-400 hover:text-slate-800 rounded transition-colors cursor-pointer"
                           >
                             {copiedKeyId === client.id ? (
@@ -365,7 +361,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             type="button"
                             role="switch"
                             aria-checked={client.enabled}
-                            aria-label={`${client.name} ${client.enabled ? 'deaktivieren' : 'aktivieren'}`}
+                            aria-label={
+                              client.enabled
+                                ? t('clients.disableAction', { name: client.name })
+                                : t('clients.enableAction', { name: client.name })
+                            }
                             disabled={isBusy}
                             onClick={() => handleToggle(client)}
                             className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
@@ -383,7 +383,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                               client.enabled ? 'text-emerald-800' : 'text-slate-500'
                             }`}
                           >
-                            {client.enabled ? 'Aktiv' : 'Deaktiviert'}
+                            {client.enabled ? t('clients.statusActive') : t('clients.statusDisabled')}
                           </span>
                         </div>
                       </td>
@@ -391,14 +391,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                       <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
                         {isConfirmingDelete ? (
                           <div className="inline-flex items-center gap-2">
-                            <span className="text-xs text-red-700 font-medium">Wirklich löschen?</span>
+                            <span className="text-xs text-red-700 font-medium">{t('clients.confirmDelete')}</span>
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleConfirmDelete(client)}
                               className="px-2.5 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
                             >
-                              Ja
+                              {t('clients.yes')}
                             </button>
                             <button
                               type="button"
@@ -406,7 +406,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                               onClick={() => setConfirmDeleteId(null)}
                               className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 cursor-pointer"
                             >
-                              Nein
+                              {t('clients.no')}
                             </button>
                           </div>
                         ) : (
@@ -414,7 +414,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenQr(client)}
-                              title="QR-Code & Konfiguration anzeigen"
+                              title={t('clients.showQrTitle')}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                             >
                               <QrCode className="w-3.5 h-3.5" />
@@ -423,7 +423,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDownloadConf(client)}
-                              title=".conf herunterladen"
+                              title={t('clients.downloadConfTitle')}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -432,8 +432,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenEdit(client)}
-                              title="Verbindung bearbeiten"
-                              aria-label="Verbindung bearbeiten"
+                              title={t('clients.editTitle')}
+                              aria-label={t('clients.editTitle')}
                               className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -441,8 +441,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(client.id)}
-                              title="Verbindung löschen"
-                              aria-label="Verbindung löschen"
+                              title={t('clients.deleteTitle')}
+                              aria-label={t('clients.deleteTitle')}
                               className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

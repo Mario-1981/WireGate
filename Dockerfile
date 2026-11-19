@@ -32,7 +32,6 @@ COPY package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev --legacy-peer-deps; else npm install --omit=dev --no-audit --no-fund --legacy-peer-deps; fi && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
-COPY firebase-applet-config.json ./firebase-applet-config.json
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \

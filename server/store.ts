@@ -26,7 +26,7 @@ export interface StoredUser {
   role: UserRole;
   status: UserStatus;
   maxConnections: number;
-  ssoProvider: 'local' | 'google.com' | string;
+  ssoProvider: 'local' | 'oidc' | string;
   passwordHash?: string;
   passwordSalt?: string;
   mustChangePassword?: boolean;
@@ -96,7 +96,6 @@ export interface StoredServerSecrets {
 
 export interface StoredAuthConfig {
   ssoEnabled: boolean;
-  googleSsoEnabled: boolean;
   oidcEnabled: boolean;
   ssoProviderName: string;
   ssoIssuerUrl: string;
@@ -495,9 +494,8 @@ function createInitialDatabase(): WireGateDatabase {
     },
     authConfig: {
       ssoEnabled: false,
-      googleSsoEnabled: true,
-      oidcEnabled: false,
-      ssoProviderName: 'Google Workspace / OIDC',
+      oidcEnabled: true,
+      ssoProviderName: 'OpenID Connect (OIDC)',
       ssoIssuerUrl: '',
       ssoClientId: '',
       localAuthEnabled: true,
@@ -528,7 +526,6 @@ export interface WireGateYamlConfig {
     localSelfRegisterEnabled?: boolean;
     localMinPasswordLength?: number;
     ssoEnabled?: boolean;
-    googleSsoEnabled?: boolean;
     oidcEnabled?: boolean;
     ssoProviderName?: string;
     ssoIssuerUrl?: string;
@@ -572,7 +569,6 @@ export function renderWireGateYaml(db: WireGateDatabase): string {
       localSelfRegisterEnabled: db.authConfig.localSelfRegisterEnabled,
       localMinPasswordLength: db.authConfig.localMinPasswordLength,
       ssoEnabled: db.authConfig.ssoEnabled,
-      googleSsoEnabled: db.authConfig.googleSsoEnabled,
       oidcEnabled: db.authConfig.oidcEnabled,
       ssoProviderName: db.authConfig.ssoProviderName,
       ssoIssuerUrl: db.authConfig.ssoIssuerUrl,
@@ -770,7 +766,6 @@ export function syncFromYamlIfChanged(db: WireGateDatabase, force = false): bool
         db.authConfig.localMinPasswordLength = Math.max(6, Math.min(32, Math.round(a.localMinPasswordLength)));
       }
       if (typeof a.ssoEnabled === 'boolean') db.authConfig.ssoEnabled = a.ssoEnabled;
-      if (typeof a.googleSsoEnabled === 'boolean') db.authConfig.googleSsoEnabled = a.googleSsoEnabled;
       if (typeof a.oidcEnabled === 'boolean') db.authConfig.oidcEnabled = a.oidcEnabled;
       if (typeof a.ssoProviderName === 'string') db.authConfig.ssoProviderName = a.ssoProviderName.trim().slice(0, 64);
       if (typeof a.ssoIssuerUrl === 'string') db.authConfig.ssoIssuerUrl = a.ssoIssuerUrl.trim().slice(0, 300);

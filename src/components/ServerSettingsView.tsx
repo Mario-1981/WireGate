@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, Eye, EyeOff, RefreshCw, Save } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import {
   buildNatHooks,
   buildServerConfig,
@@ -33,6 +34,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
   onSave,
   onApplyDefaultLimitToAll,
 }) => {
+  const { t } = useI18n();
   const [interfaceName, setInterfaceName] = useState(server.interfaceName);
   const [endpoint, setEndpoint] = useState(server.endpoint);
   const [listenPort, setListenPort] = useState(server.listenPort);
@@ -93,7 +95,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
     setServerPublicKey(next.publicKey);
     setServerPrivateKey(next.privateKey);
     setConfirmRotate(false);
-    setSavedNotice('Neues Server-Schlüsselpaar generiert. Bitte Änderungen speichern.');
+    setSavedNotice(t('server.noticeKeysRotated'));
   };
 
   const handleGenerateNatHooks = () => {
@@ -107,9 +109,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
     });
     setPostUp(generated.postUp);
     setPostDown(generated.postDown);
-    setSavedNotice(
-      'NAT44/NAT66 PostUp- und PostDown-Regeln aktualisiert. Bitte Konfiguration speichern.'
-    );
+    setSavedNotice(t('server.noticeHooksUpdated'));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -145,9 +145,9 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           ssoClientSecret: secrets?.ssoClientSecret || '',
         }
       );
-      setSavedNotice('WireGuard-Serverkonfiguration gespeichert.');
+      setSavedNotice(t('server.noticeSaved'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : t('server.errSave'));
     } finally {
       setSaving(false);
     }
@@ -159,12 +159,13 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
     try {
       await onApplyDefaultLimitToAll(defaultConnectionLimit);
       setSavedNotice(
-        `Standard-Limit (${defaultConnectionLimit}) wurde auf alle ${
-          users.filter((u) => u.role === 'user').length
-        } Benutzer der User-Gruppe angewendet.`
+        t('server.noticeLimitApplied', {
+          limit: defaultConnectionLimit,
+          count: users.filter((u) => u.role === 'user').length,
+        })
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Limit konnte nicht übertragen werden.');
+      setError(err instanceof Error ? err.message : t('server.errApplyLimit'));
     } finally {
       setApplyingLimit(false);
     }
@@ -202,10 +203,10 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              WireGuard Server-Konfiguration
+              {t('server.title')}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Globale Netzwerk-, Schlüssel- und Standard-Kontingentparameter für alle generierten Client-Profile.
+              {t('server.description')}
             </p>
           </div>
           <button
@@ -214,7 +215,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
             className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Save className="w-4 h-4" />
-            <span>{saving ? 'Speichert...' : 'Konfiguration speichern'}</span>
+            <span>{saving ? t('server.saving') : t('server.saveButton')}</span>
           </button>
         </div>
 
@@ -233,7 +234,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label htmlFor="wg-interface" className="block text-xs font-medium text-slate-700 mb-1">
-              Interface-Name
+              {t('server.interfaceLabel')}
             </label>
             <input
               id="wg-interface"
@@ -247,7 +248,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-endpoint" className="block text-xs font-medium text-slate-700 mb-1">
-              Öffentlicher Endpunkt (Host / IP)
+              {t('server.endpointLabel')}
             </label>
             <input
               id="wg-endpoint"
@@ -256,13 +257,13 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               maxLength={253}
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
-              placeholder="vpn.beispiel.de"
+              placeholder={t('server.endpointPlaceholder')}
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
             />
           </div>
           <div>
             <label htmlFor="wg-port" className="block text-xs font-medium text-slate-700 mb-1">
-              ListenPort (UDP)
+              {t('server.listenPortLabel')}
             </label>
             <input
               id="wg-port"
@@ -281,7 +282,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label htmlFor="wg-ipv4" className="block text-xs font-medium text-slate-700 mb-1">
-              IPv4 Tunnel-Subnetz (CIDR)
+              {t('server.ipv4SubnetLabel')}
             </label>
             <input
               id="wg-ipv4"
@@ -294,7 +295,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-dns" className="block text-xs font-medium text-slate-700 mb-1">
-              Standard-DNS für Clients
+              {t('server.defaultDnsLabel')}
             </label>
             <input
               id="wg-dns"
@@ -307,7 +308,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-allowed" className="block text-xs font-medium text-slate-700 mb-1">
-              Standard-AllowedIPs
+              {t('server.defaultAllowedIpsLabel')}
             </label>
             <input
               id="wg-allowed"
@@ -325,7 +326,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-200">
           <div>
             <label htmlFor="wg-mtu" className="block text-xs font-medium text-slate-700 mb-1">
-              MTU
+              {t('server.mtuLabel')}
             </label>
             <input
               id="wg-mtu"
@@ -339,7 +340,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-keepalive" className="block text-xs font-medium text-slate-700 mb-1">
-              PersistentKeepalive (Sek.)
+              {t('server.keepaliveLabel')}
             </label>
             <input
               id="wg-keepalive"
@@ -353,7 +354,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-default-limit" className="block text-xs font-medium text-slate-700 mb-1">
-              Standard-Verbindungslimit (User-Gruppe)
+              {t('server.defaultLimitLabel')}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -371,7 +372,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                 onClick={handleApplyToExisting}
                 className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
               >
-                {applyingLimit ? 'Wird angewendet...' : 'Auf alle User anwenden'}
+                {applyingLimit ? t('server.applying') : t('server.applyToAllUsers')}
               </button>
             </div>
           </div>
@@ -382,10 +383,10 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                IPv6 ULA (fd...) &amp; NAT66 Internet-Routing
+                {t('server.ipv6SectionTitle')}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Standardmäßig erhält jeder Client eine IPv6-Adresse aus dem Tunnel-Präfix. Admins können Clients zusätzlich ganze IPv6-Subnetze von /64 bis /56 zuweisen, die per NAT66 über das WAN-Interface geroutet werden.
+                {t('server.ipv6SectionDesc')}
               </p>
             </div>
             <button
@@ -393,7 +394,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               onClick={handleGenerateNatHooks}
               className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              NAT44/NAT66 Hooks generieren
+              {t('server.generateNatHooks')}
             </button>
           </div>
 
@@ -405,7 +406,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                 onChange={(e) => setIpv6Enabled(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-700"
               />
-              <span>IPv6 Dual-Stack aktivieren (Standard-IPv6 je Client)</span>
+              <span>{t('server.enableIpv6')}</span>
             </label>
 
             {ipv6Enabled && (
@@ -416,7 +417,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                   onChange={(e) => setIpv6Nat66Enabled(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-700"
                 />
-                <span>NAT66 Masquerading ins IPv6-Internet aktivieren</span>
+                <span>{t('server.enableNat66')}</span>
               </label>
             )}
           </div>
@@ -425,7 +426,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="wg-ipv6" className="block text-xs font-medium text-slate-700 mb-1">
-                  IPv6 Tunnel-Subnetz (ULA fd...)
+                  {t('server.ipv6TunnelLabel')}
                 </label>
                 <input
                   id="wg-ipv6"
@@ -440,7 +441,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               </div>
               <div>
                 <label htmlFor="wg-ipv6-pool" className="block text-xs font-medium text-slate-700 mb-1">
-                  Delegations-Pool für Client-Subnetze (fd...)
+                  {t('server.ipv6PoolLabel')}
                 </label>
                 <input
                   id="wg-ipv6-pool"
@@ -454,7 +455,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               </div>
               <div>
                 <label htmlFor="wg-wan" className="block text-xs font-medium text-slate-700 mb-1">
-                  WAN-Ausgangs-Interface (NAT / NAT66)
+                  {t('server.wanInterfaceLabel')}
                 </label>
                 <input
                   id="wg-wan"
@@ -473,23 +474,23 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         {/* Server Keys */}
         <div className="pt-4 border-t border-slate-200 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">Server-Schlüsselpaar (Curve25519)</h3>
+            <h3 className="text-sm font-semibold text-slate-900">{t('server.keysTitle')}</h3>
             {confirmRotate ? (
               <div className="inline-flex items-center gap-2">
-                <span className="text-xs text-amber-800 font-medium">Alle Clients benötigen danach neue Configs!</span>
+                <span className="text-xs text-amber-800 font-medium">{t('server.rotateWarning')}</span>
                 <button
                   type="button"
                   onClick={handleRotateKeys}
                   className="px-2.5 py-1 text-xs font-semibold text-white bg-amber-700 rounded hover:bg-amber-800 cursor-pointer"
                 >
-                  Jetzt rotieren
+                  {t('server.rotateNow')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmRotate(false)}
                   className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 cursor-pointer"
                 >
-                  Abbrechen
+                  {t('server.cancel')}
                 </button>
               </div>
             ) : (
@@ -499,7 +500,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Schlüsselpaar rotieren</span>
+                <span>{t('server.rotateButton')}</span>
               </button>
             )}
           </div>
@@ -507,7 +508,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="wg-pub" className="block text-xs font-medium text-slate-700 mb-1">
-                Server PublicKey
+                {t('server.publicKeyLabel')}
               </label>
               <input
                 id="wg-pub"
@@ -519,7 +520,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
             </div>
             <div>
               <label htmlFor="wg-priv" className="block text-xs font-medium text-slate-700 mb-1">
-                Server PrivateKey (nur für Admins sichtbar)
+                {t('server.privateKeyLabel')}
               </label>
               <div className="relative">
                 <input
@@ -532,7 +533,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPrivateKey((v) => !v)}
-                  aria-label={showPrivateKey ? 'PrivateKey verbergen' : 'PrivateKey anzeigen'}
+                  aria-label={showPrivateKey ? t('server.hidePrivateKey') : t('server.showPrivateKey')}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
                 >
                   {showPrivateKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -546,7 +547,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
           <div>
             <label htmlFor="wg-postup" className="block text-xs font-medium text-slate-700 mb-1">
-              PostUp Hook (inkl. NAT44 + NAT66 Regeln)
+              {t('server.postUpLabel')}
             </label>
             <textarea
               id="wg-postup"
@@ -559,7 +560,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="wg-postdown" className="block text-xs font-medium text-slate-700 mb-1">
-              PostDown Hook
+              {t('server.postDownLabel')}
             </label>
             <textarea
               id="wg-postdown"
@@ -578,10 +579,13 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Export: {interfaceName || 'wg0'}.conf (inkl. aller aktiven Peers)
+              {t('server.exportTitle', { iface: interfaceName || 'wg0' })}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              Enthält {clients.filter((c) => c.enabled).length} aktive Client-Peers von insgesamt {clients.length} Verbindungen.
+              {t('server.exportDesc', {
+                active: clients.filter((c) => c.enabled).length,
+                total: clients.length,
+              })}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -595,7 +599,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
             >
               {copiedConf ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedConf ? 'Kopiert' : 'Kopieren'}</span>
+              <span>{copiedConf ? t('server.copied') : t('server.copy')}</span>
             </button>
             <button
               type="button"
@@ -603,7 +607,7 @@ export const ServerSettingsView: React.FC<ServerSettingsViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{interfaceName || 'wg0'}.conf laden</span>
+              <span>{t('server.downloadConf', { iface: interfaceName || 'wg0' })}</span>
             </button>
           </div>
         </div>

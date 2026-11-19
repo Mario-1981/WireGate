@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Eye, EyeOff, KeyRound, Trash2, UserPlus, X } from 'lucide-react';
-import { formatGermanDate } from '../lib/wireguard';
+import { useI18n } from '../lib/i18n';
 import type { UserInvite, UserProfile, UserRole, UserStatus } from '../types/wireguard';
 
 interface UsersViewProps {
@@ -46,6 +46,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   onCreateInvite,
   onDeleteInvite,
 }) => {
+  const { t, formatDate } = useI18n();
   const [createTab, setCreateTab] = useState<'local' | 'sso'>(
     localAuthEnabled ? 'local' : 'sso'
   );
@@ -88,9 +89,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
     setLocalSuccess(null);
 
     if (localPassword.length < minPasswordLength) {
-      setLocalError(
-        `Das Passwort muss mindestens ${minPasswordLength} Zeichen lang sein.`
-      );
+      setLocalError(t('users.errPasswordLength', { min: minPasswordLength }));
       return;
     }
 
@@ -103,14 +102,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
         role: localRole,
         maxConnections: localLimit,
       });
-      setLocalSuccess(`Lokaler Benutzer "${localName.trim()}" wurde angelegt.`);
+      setLocalSuccess(t('users.successLocalCreated', { name: localName.trim() }));
       setLocalName('');
       setLocalEmail('');
       setLocalPassword('');
       setLocalRole('user');
       setLocalLimit(defaultLimit);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Lokaler Benutzer konnte nicht angelegt werden.');
+      setLocalError(err instanceof Error ? err.message : t('users.errLocalCreate'));
     } finally {
       setCreatingLocal(false);
     }
@@ -126,7 +125,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       setInviteRole('user');
       setInviteLimit(defaultLimit);
     } catch (err) {
-      setInviteError(err instanceof Error ? err.message : 'Einladung fehlgeschlagen.');
+      setInviteError(err instanceof Error ? err.message : t('users.errInvite'));
     } finally {
       setInviting(false);
     }
@@ -134,7 +133,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
 
   const handleRoleChange = async (user: UserProfile, nextRole: UserRole) => {
     if (user.uid === currentUser.uid && nextRole !== 'admin') {
-      setActionError('Du kannst dir nicht selbst die Administrator-Rechte entziehen.');
+      setActionError(t('users.errSelfDemote'));
       return;
     }
     setBusyUid(user.uid);
@@ -146,7 +145,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
         maxConnections: user.maxConnections,
       });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Aktualisierung fehlgeschlagen.');
+      setActionError(err instanceof Error ? err.message : t('users.errUpdate'));
     } finally {
       setBusyUid(null);
     }
@@ -154,7 +153,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
 
   const handleStatusToggle = async (user: UserProfile) => {
     if (user.uid === currentUser.uid) {
-      setActionError('Das eigene Administratorkonto kann nicht gesperrt werden.');
+      setActionError(t('users.errSelfSuspend'));
       return;
     }
     setBusyUid(user.uid);
@@ -166,7 +165,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
         maxConnections: user.maxConnections,
       });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Statuswechsel fehlgeschlagen.');
+      setActionError(err instanceof Error ? err.message : t('users.errStatus'));
     } finally {
       setBusyUid(null);
     }
@@ -184,7 +183,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       });
       setEditingLimitUid(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Limit konnte nicht gespeichert werden.');
+      setActionError(err instanceof Error ? err.message : t('users.errSaveLimit'));
     } finally {
       setBusyUid(null);
     }
@@ -192,7 +191,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
 
   const handleSaveResetPassword = async (user: UserProfile) => {
     if (draftPassword.length < minPasswordLength) {
-      setActionError(`Passwort muss mindestens ${minPasswordLength} Zeichen lang sein.`);
+      setActionError(t('users.errPasswordLength', { min: minPasswordLength }));
       return;
     }
     setBusyUid(user.uid);
@@ -202,9 +201,9 @@ export const UsersView: React.FC<UsersViewProps> = ({
       await onUpdateUser(user, { newPassword: draftPassword });
       setResetPwUid(null);
       setDraftPassword('');
-      setActionNotice(`Passwort für ${user.displayName} wurde zurückgesetzt.`);
+      setActionNotice(t('users.successPwReset', { name: user.displayName }));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Passwort konnte nicht zurückgesetzt werden.');
+      setActionError(err instanceof Error ? err.message : t('users.errPwReset'));
     } finally {
       setBusyUid(null);
     }
@@ -218,7 +217,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       await onDeleteUser(user);
       setConfirmDeleteUid(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Benutzer konnte nicht entfernt werden.');
+      setActionError(err instanceof Error ? err.message : t('users.errDeleteUser'));
     } finally {
       setBusyUid(null);
     }
@@ -229,19 +228,19 @@ export const UsersView: React.FC<UsersViewProps> = ({
       {/* 4-column summary strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Benutzer gesamt</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('users.totalUsers')}</div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">{users.length}</div>
         </div>
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Admin-Gruppe</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('users.adminGroup')}</div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">{adminCount}</div>
         </div>
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">Lokale Konten</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('users.localAccounts')}</div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">{localUsersCount}</div>
         </div>
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1">SSO-Konten</div>
+          <div className="text-xs font-medium text-slate-500 mb-1">{t('users.ssoAccounts')}</div>
           <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">{ssoUsersCount}</div>
         </div>
       </div>
@@ -251,10 +250,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Benutzer anlegen &amp; autorisieren
+              {t('users.createSectionTitle')}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Erstelle lokale E-Mail/Passwort-Konten direkt oder autorisiere SSO-Benutzer vorab per E-Mail.
+              {t('users.createSectionDesc')}
             </p>
           </div>
 
@@ -268,7 +267,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Lokaler Benutzer
+              {t('users.tabLocal')}
             </button>
             <button
               type="button"
@@ -279,7 +278,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              SSO-Zuweisung
+              {t('users.tabSso')}
             </button>
           </div>
         </div>
@@ -288,7 +287,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
           <form onSubmit={handleLocalCreateSubmit} className="space-y-4">
             {!localAuthEnabled && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
-                Hinweis: Die lokale Anmeldung ist aktuell unter „Auth &amp; Audit“ deaktiviert. Angelegte Benutzer können sich erst anmelden, wenn die lokale Anmeldung aktiviert ist.
+                {t('users.localDisabledNotice')}
               </div>
             )}
             {localError && (
@@ -305,7 +304,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className="md:col-span-3">
                 <label htmlFor="local-name" className="block text-xs font-medium text-slate-700 mb-1">
-                  Anzeigename
+                  {t('users.displayNameLabel')}
                 </label>
                 <input
                   id="local-name"
@@ -314,14 +313,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   maxLength={100}
                   value={localName}
                   onChange={(e) => setLocalName(e.target.value)}
-                  placeholder="Max Mustermann"
+                  placeholder={t('users.displayNamePlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div className="md:col-span-3">
                 <label htmlFor="local-email" className="block text-xs font-medium text-slate-700 mb-1">
-                  Benutzername oder E-Mail
+                  {t('users.usernameOrEmailLabel')}
                 </label>
                 <input
                   id="local-email"
@@ -329,14 +328,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   required
                   value={localEmail}
                   onChange={(e) => setLocalEmail(e.target.value)}
-                  placeholder="max@firma.de"
+                  placeholder={t('users.usernameOrEmailPlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div className="md:col-span-2">
                 <label htmlFor="local-pw" className="block text-xs font-medium text-slate-700 mb-1">
-                  Passwort (min. {minPasswordLength})
+                  {t('users.passwordLabel', { min: minPasswordLength })}
                 </label>
                 <div className="relative">
                   <input
@@ -352,7 +351,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowLocalPassword((v) => !v)}
-                    aria-label={showLocalPassword ? 'Passwort verbergen' : 'Passwort anzeigen'}
+                    aria-label={showLocalPassword ? t('users.hidePassword') : t('users.showPassword')}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     {showLocalPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -362,7 +361,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
 
               <div className="md:col-span-2">
                 <label htmlFor="local-role" className="block text-xs font-medium text-slate-700 mb-1">
-                  Gruppe
+                  {t('users.groupLabel')}
                 </label>
                 <select
                   id="local-role"
@@ -370,15 +369,15 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   onChange={(e) => setLocalRole(e.target.value as UserRole)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-emerald-700"
                 >
-                  <option value="user">User-Gruppe</option>
-                  <option value="admin">Admin-Gruppe</option>
+                  <option value="user">{t('users.userGroup')}</option>
+                  <option value="admin">{t('users.adminGroup')}</option>
                 </select>
               </div>
 
               <div className="md:col-span-2 flex items-end gap-2">
                 <div className="w-20 shrink-0">
                   <label htmlFor="local-limit" className="block text-xs font-medium text-slate-700 mb-1">
-                    Limit
+                    {t('users.limitLabel')}
                   </label>
                   <input
                     id="local-limit"
@@ -397,7 +396,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <KeyRound className="w-4 h-4 shrink-0" />
-                  <span>{creatingLocal ? '...' : 'Anlegen'}</span>
+                  <span>{creatingLocal ? '...' : t('users.createButton')}</span>
                 </button>
               </div>
             </div>
@@ -406,7 +405,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
           <div className="space-y-4">
             {!ssoEnabled && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
-                Hinweis: Die SSO-Anmeldung ist aktuell unter „Auth &amp; Audit“ deaktiviert.
+                {t('users.ssoDisabledNotice')}
               </div>
             )}
             {inviteError && (
@@ -418,7 +417,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
             <form onSubmit={handleInviteSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className="md:col-span-5">
                 <label htmlFor="invite-email" className="block text-xs font-medium text-slate-700 mb-1">
-                  SSO E-Mail-Adresse
+                  {t('users.ssoEmailLabel')}
                 </label>
                 <input
                   id="invite-email"
@@ -426,14 +425,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   required
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="name@unternehmen.de"
+                  placeholder={t('users.ssoEmailPlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div className="md:col-span-3">
                 <label htmlFor="invite-role" className="block text-xs font-medium text-slate-700 mb-1">
-                  Gruppe
+                  {t('users.groupLabel')}
                 </label>
                 <select
                   id="invite-role"
@@ -441,14 +440,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   onChange={(e) => setInviteRole(e.target.value as UserRole)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-emerald-700"
                 >
-                  <option value="user">User-Gruppe (Client Self-Service)</option>
-                  <option value="admin">Admin-Gruppe (Vollzugriff)</option>
+                  <option value="user">{t('users.userGroupDesc')}</option>
+                  <option value="admin">{t('users.adminGroupDesc')}</option>
                 </select>
               </div>
 
               <div className="md:col-span-2">
                 <label htmlFor="invite-limit" className="block text-xs font-medium text-slate-700 mb-1">
-                  Max. Verbindungen
+                  {t('users.maxConnectionsLabel')}
                 </label>
                 <input
                   id="invite-limit"
@@ -469,7 +468,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>Anlegen</span>
+                  <span>{t('users.createButton')}</span>
                 </button>
               </div>
             </form>
@@ -477,7 +476,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
             {invites.length > 0 && (
               <div className="pt-4 border-t border-slate-200">
                 <h3 className="text-xs font-semibold text-slate-700 mb-3">
-                  Hinterlegte SSO-Zuweisungen ({invites.length})
+                  {t('users.savedInvitesTitle', { count: invites.length })}
                 </h3>
                 <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
                   {invites.map((inv) => (
@@ -488,18 +487,23 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       <div className="flex items-center gap-3 flex-wrap">
                         <span className="font-medium text-slate-900">{inv.email}</span>
                         <span className="text-xs text-slate-500">
-                          Gruppe: {inv.role === 'admin' ? 'Admin' : 'User'}
-                          <span aria-hidden="true"> · </span>
-                          Limit: <span className="font-mono tabular-nums">{inv.maxConnections}</span>
-                          <span aria-hidden="true"> · </span>
-                          {inv.claimed ? 'Eingelöst' : 'Ausstehend'}
+                          {t('users.inviteMeta', {
+                            role:
+                              inv.role === 'admin'
+                                ? t('users.roleAdminShort')
+                                : t('users.roleUserShort'),
+                            limit: inv.maxConnections,
+                            status: inv.claimed
+                              ? t('users.inviteClaimed')
+                              : t('users.invitePending'),
+                          })}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => onDeleteInvite(inv)}
-                        title="Zuweisung löschen"
-                        aria-label="Zuweisung löschen"
+                        title={t('users.deleteInviteTitle')}
+                        aria-label={t('users.deleteInviteTitle')}
                         className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -517,10 +521,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200">
           <h2 className="font-display text-base font-semibold text-slate-900">
-            Benutzer &amp; Verbindungslimits
+            {t('users.tableTitle')}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Verwalte lokale und SSO-Benutzer, Gruppenzugehörigkeiten sowie individuelle Verbindungslimits.
+            {t('users.tableDesc')}
           </p>
         </div>
 
@@ -539,12 +543,12 @@ export const UsersView: React.FC<UsersViewProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Benutzer</th>
-                <th className="py-3 px-4">Gruppe</th>
-                <th className="py-3 px-4">Verbindungen</th>
-                <th className="py-3 px-4">Limit (max.)</th>
-                <th className="py-3 px-4">Letzter Login</th>
-                <th className="py-3 px-4 text-right">Status &amp; Aktionen</th>
+                <th className="py-3 px-4">{t('users.colUser')}</th>
+                <th className="py-3 px-4">{t('users.colGroup')}</th>
+                <th className="py-3 px-4">{t('users.colConnections')}</th>
+                <th className="py-3 px-4">{t('users.colLimit')}</th>
+                <th className="py-3 px-4">{t('users.colLastLogin')}</th>
+                <th className="py-3 px-4 text-right">{t('users.colStatusActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
@@ -553,13 +557,15 @@ export const UsersView: React.FC<UsersViewProps> = ({
                 const isBusy = busyUid === user.uid;
                 const isEditingLimit = editingLimitUid === user.uid;
                 const isConfirmDelete = confirmDeleteUid === user.uid;
-                const authLabel = user.ssoProvider === 'local' ? 'Lokal' : user.ssoProvider;
+                const authLabel =
+                  user.ssoProvider === 'local' ? t('users.localProviderLabel') : user.ssoProvider;
 
                 return (
                   <tr key={user.uid} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3.5 px-4 align-middle">
                       <div className="font-medium text-slate-900">
-                        {user.displayName} {isSelf && <span className="text-xs text-slate-500">(Sie)</span>}
+                        {user.displayName}{' '}
+                        {isSelf && <span className="text-xs text-slate-500">{t('users.youSuffix')}</span>}
                       </div>
                       <div className="text-xs text-slate-500">
                         {user.email}
@@ -573,11 +579,11 @@ export const UsersView: React.FC<UsersViewProps> = ({
                         value={user.role}
                         disabled={isBusy || isSelf}
                         onChange={(e) => handleRoleChange(user, e.target.value as UserRole)}
-                        aria-label={`Gruppe für ${user.displayName}`}
+                        aria-label={t('users.groupAria', { name: user.displayName })}
                         className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:border-emerald-700"
                       >
-                        <option value="user">User-Gruppe</option>
-                        <option value="admin">Admin-Gruppe</option>
+                        <option value="user">{t('users.userGroup')}</option>
+                        <option value="admin">{t('users.adminGroup')}</option>
                       </select>
                     </td>
 
@@ -600,7 +606,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleSaveLimit(user)}
-                            aria-label="Limit speichern"
+                            aria-label={t('users.saveLimitAria')}
                             className="p-1 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"
                           >
                             <Check className="w-4 h-4" />
@@ -608,7 +614,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setEditingLimitUid(null)}
-                            aria-label="Limit-Bearbeitung abbrechen"
+                            aria-label={t('users.cancelLimitAria')}
                             className="p-1 text-slate-500 hover:bg-slate-100 rounded cursor-pointer"
                           >
                             <X className="w-4 h-4" />
@@ -627,14 +633,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             }}
                             className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
                           >
-                            Ändern
+                            {t('users.editLimit')}
                           </button>
                         </div>
                       )}
                     </td>
 
                     <td className="py-3.5 px-4 align-middle text-xs text-slate-500 tabular-nums">
-                      {formatGermanDate(user.lastLoginAt)}
+                      {formatDate(user.lastLoginAt)}
                     </td>
 
                     <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
@@ -645,14 +651,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             minLength={minPasswordLength}
                             value={draftPassword}
                             onChange={(e) => setDraftPassword(e.target.value)}
-                            placeholder={`Neues PW (min. ${minPasswordLength})`}
+                            placeholder={t('users.newPwPlaceholder', { min: minPasswordLength })}
                             className="w-36 px-2 py-1 text-xs border border-slate-300 rounded focus:outline-none focus:border-emerald-700"
                           />
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleSaveResetPassword(user)}
-                            aria-label="Passwort speichern"
+                            aria-label={t('users.savePwAria')}
                             className="p-1 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"
                           >
                             <Check className="w-4 h-4" />
@@ -663,7 +669,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                               setResetPwUid(null);
                               setDraftPassword('');
                             }}
-                            aria-label="Abbrechen"
+                            aria-label={t('users.cancelAria')}
                             className="p-1 text-slate-500 hover:bg-slate-100 rounded cursor-pointer"
                           >
                             <X className="w-4 h-4" />
@@ -671,14 +677,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
                         </div>
                       ) : isConfirmDelete ? (
                         <div className="inline-flex items-center gap-2">
-                          <span className="text-xs text-red-700 font-medium">Entfernen?</span>
+                          <span className="text-xs text-red-700 font-medium">{t('users.removeConfirm')}</span>
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleDeleteUser(user)}
                             className="px-2 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700 cursor-pointer"
                           >
-                            Ja
+                            {t('users.yes')}
                           </button>
                           <button
                             type="button"
@@ -686,7 +692,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             onClick={() => setConfirmDeleteUid(null)}
                             className="px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 cursor-pointer"
                           >
-                            Nein
+                            {t('users.no')}
                           </button>
                         </div>
                       ) : (
@@ -700,8 +706,8 @@ export const UsersView: React.FC<UsersViewProps> = ({
                                 setDraftPassword('');
                                 setConfirmDeleteUid(null);
                               }}
-                              title="Passwort zurücksetzen"
-                              aria-label="Passwort zurücksetzen"
+                              title={t('users.resetPasswordTitle')}
+                              aria-label={t('users.resetPasswordTitle')}
                               className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                             >
                               <KeyRound className="w-4 h-4" />
@@ -717,15 +723,15 @@ export const UsersView: React.FC<UsersViewProps> = ({
                                 : 'text-red-800 border-red-200 bg-red-50 hover:bg-red-100'
                             }`}
                           >
-                            {user.status === 'active' ? 'Aktiv' : 'Gesperrt'}
+                            {user.status === 'active' ? t('users.statusActive') : t('users.statusSuspended')}
                           </button>
                           {!isSelf && (
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => setConfirmDeleteUid(user.uid)}
-                              title="Benutzer entfernen"
-                              aria-label="Benutzer entfernen"
+                              title={t('users.deleteUserTitle')}
+                              aria-label={t('users.deleteUserTitle')}
                               className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />

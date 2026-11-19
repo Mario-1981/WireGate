@@ -1,6 +1,6 @@
 # WireGate
 
-**WireGate** ist ein modernes, selbst gehostetes WireGuard-Webinterface (ähnlich *wg-easy*) mit integrierter **Benutzer- und Gruppenverwaltung (RBAC)**, **konfigurierbarem SSO & lokalem Login**, **Dual-Stack IPv6 ULA (`fd...`) + NAT66**, **bidirektionaler YAML-Konfiguration inklusive Notfall-Recovery** sowie einem **All-in-One-Docker-Container**.
+**WireGate** ist ein modernes, zu **100 % Open-Source und vollständig selbst gehostetes** WireGuard-Webinterface (ähnlich *wg-easy*, ohne Clouddienste oder Telemetrie) mit integrierter **Benutzer- und Gruppenverwaltung (RBAC)**, **lokalem Login & selbst gehostetem OpenID Connect (OIDC)**, **Dual-Stack IPv6 ULA (`fd...`) + NAT66**, **bidirektionaler YAML-Konfiguration inklusive Notfall-Recovery** sowie einem **All-in-One-Docker-Container**.
 
 ---
 
@@ -8,15 +8,16 @@
 
 1. [Funktionen im Überblick](#funktionen-im-%C3%BCberblick)
 2. [Schnellstart mit Docker (Empfohlen)](#schnellstart-mit-docker-empfohlen)
-3. [Erste Anmeldung & Sicherheitshinweis](#erste-anmeldung--sicherheitshinweis)
+3. [Ersteinrichtung (Einrichtungsassistent beim ersten Start)](#ersteinrichtung-einrichtungsassistent-beim-ersten-start)
 4. [Lokale Entwicklung (ohne Docker)](#lokale-entwicklung-ohne-docker)
 5. [Benutzerverwaltung, Gruppen & Verbindungslimits](#benutzerverwaltung-gruppen--verbindungslimits)
-6. [Authentifizierung: Lokal & SSO (Google / OIDC)](#authentifizierung-lokal--sso-google--oidc)
+6. [Authentifizierung: Lokal & OpenID Connect (OIDC)](#authentifizierung-lokal--openid-connect-oidc)
 7. [IPv6 ULA (`fd...`), Subnetze & NAT66](#ipv6-ula-fd-subnetze--nat66)
-8. [YAML-Konfiguration & Notfall-Recovery über Linux-Konsole](#yaml-konfiguration--notfall-recovery-%C3%BCber-linux-konsole)
-9. [Umgebungsvariablen](#umgebungsvariablen)
-10. [Wichtige API-Endpunkte](#wichtige-api-endpunkte)
-11. [Projektstruktur](#projektstruktur)
+8. [Mehrsprachigkeit (Deutsch / Englisch & eigene JSON-Sprachdateien)](#mehrsprachigkeit-deutsch--englisch--eigene-json-sprachdateien)
+9. [YAML-Konfiguration & Notfall-Recovery über Linux-Konsole](#yaml-konfiguration--notfall-recovery-%C3%BCber-linux-konsole)
+10. [Umgebungsvariablen](#umgebungsvariablen)
+11. [Wichtige API-Endpunkte](#wichtige-api-endpunkte)
+12. [Projektstruktur](#projektstruktur)
 
 ---
 
@@ -26,9 +27,9 @@
 - **Rollenbasierte Zugriffskontrolle (RBAC)**:
   - **`admin`-Gruppe**: Vollzugriff auf Server-Einstellungen (`wg0.conf`), alle Clients, Benutzerverwaltung, Quotas, IPv6-Subnetz-Delegation, Auth/SSO-Konfiguration, YAML-Reload und Audit-Logs.
   - **`user`-Gruppe**: Self-Service für eigene WireGuard-Verbindungen bis zum vom Admin definierten Limit (Standard: **4 Verbindungen**).
-- **Hybride Authentifizierung**:
-  - **Lokale Benutzerverwaltung** (standardmäßig aktiviert, Passwörter mit `scrypt` + zufälligem Salt gehasht).
-  - **SSO-Unterstützung** (Google Workspace / Firebase ID-Token-Prüfung sowie generischer OIDC-Flow) – beide Login-Methoden lassen sich unabhängig konfigurieren und einzeln abschalten (Schutz vor gleichzeitiger Deaktivierung beider Methoden).
+- **Hybride Authentifizierung (100 % selbst gehostet, keine Clouddienste)**:
+  - **Lokale Benutzerverwaltung** (standardmäßig aktiviert, Passwörter mit Node.js `crypto.scrypt` + zufälligem Salt gehasht).
+  - **Standard-OIDC-SSO (OpenID Connect)** mit automatischer Discovery (`.well-known/openid-configuration`), **PKCE (`S256`)**, CSRF-State, serverseitiger **JWKS-Signaturprüfung** (`RS256/384/512`, `ES256/384/512`, `EdDSA`) und UserInfo-Fallback – direkt nutzbar mit Open-Source-Identity-Providern wie **Keycloak, Authentik, Authelia, Zitadel, Pocket ID** oder **Dex**. Beide Login-Methoden lassen sich unabhängig konfigurieren und einzeln abschalten (Schutz vor gleichzeitiger Deaktivierung).
 - **Voller IPv6-Support (`fd...` ULA) & NAT66**:
   - Jeder Client erhält standardmäßig automatisch eine IPv4- (`10.8.0.x`) und eine IPv6-ULA-Adresse (`fd00:8::x`).
   - Administratoren können einzelnen Clients ganze geroutete IPv6-Subnetze von **`/64` bis `/56`** (z. B. aus `fd00:8:1::/48`) überschneidungsfrei automatisch oder manuell zuweisen.
@@ -37,6 +38,7 @@
   - Änderungen über die Weboberfläche werden sofort in `wiregate.yaml` geschrieben; manuelle Änderungen per Konsole (`nano`/`vim`) werden automatisch erkannt und übernommen.
   - Eingebaute Notfall-Option (`recovery.resetAdminToDefault: true`), falls Admin-Passwort oder SSO-Konfiguration ausgesperrt wurden.
 - **All-in-One Docker-Container**: Enthält Web-UI, Express-Backend, `wireguard-tools` (`wg`, `wg-quick`), `iptables`/`ip6tables` und unterbrechungsfreien Peer-Sync (`wg syncconf`).
+- **Mehrsprachigkeit (i18n per JSON)**: Automatische Erkennung der Browsersprache (Deutsch & Englisch vorinstalliert), manuelle Umschaltung in den Einstellungen und in der Seitenleiste. Neue Sprachen können einfach durch Ablegen einer `<sprache>.json`-Datei ergänzt werden.
 
 ---
 
@@ -148,18 +150,19 @@ Unter **Benutzer & Limits** (nur für Administratoren sichtbar) verwaltet der Ad
 
 ---
 
-## Authentifizierung: Lokal & SSO (Google / OIDC)
+## Authentifizierung: Lokal & OpenID Connect (OIDC)
 
-Unter **Auth & Audit** lassen sich Anmeldemethoden flexibel konfigurieren:
+Unter **Auth & Audit** lassen sich Anmeldemethoden flexibel und vollständig lokal konfigurieren – ganz ohne externe Clouddienste:
 
 - **Lokale Benutzerverwaltung**:
   - Ein-/ausschaltbar (`localAuthEnabled`).
   - Optionale Selbstregistrierung (`localSelfRegisterEnabled`, standardmäßig aus).
   - Konfigurierbare Mindestpasswortlänge (`localMinPasswordLength`, Standard `8`).
-- **SSO (Single Sign-On)**:
+- **OpenID Connect (OIDC / SSO)**:
   - Ein-/ausschaltbar (`ssoEnabled`, standardmäßig aus – wird durch den Admin eingerichtet).
-  - **Google SSO**: Verifiziert Firebase-ID-Tokens serverseitig gegen offizielle Google-X.509-Zertifikate.
-  - **OIDC (z. B. Keycloak, Authentik, Azure AD/Entra ID)**: Konfigurierbar mit Issuer-URL, Client-ID, Client-Secret und `/auth/oidc/callback`.
+  - **Kompatibel mit allen Open-Source-OIDC-Providern** wie **Keycloak, Authentik, Authelia, Zitadel, Pocket ID** oder **Dex**.
+  - **Sichere Standard-Implementierung**: Nutzt Authorization Code Flow mit **PKCE (`S256`)**, CSRF-State, optionalem Client-Secret (auch Public Clients möglich) und kryptografischer Verifizierung des ID-Tokens gegen den **JWKS-Endpunkt** des Providers sowie UserInfo-Fallback.
+  - **Callback / Redirect URI**: `https://<deine-domain>/auth/oidc/callback`
   - **Domain-Filter & Auto-Provisioning**: Beschränkung auf erlaubte E-Mail-Domains (`ssoAllowedDomains`) sowie optionale automatische Benutzeranlage (`ssoAutoProvision`) oder Vorab-Einladungen mit fester Rolle/Limit.
 
 ---
@@ -183,6 +186,33 @@ WireGate konfiguriert standardmäßig ein Dual-Stack-VPN auf Basis von **Unique 
 
 ---
 
+## Mehrsprachigkeit (Deutsch / Englisch & eigene JSON-Sprachdateien)
+
+WireGate wählt standardmäßig automatisch die passende Sprache anhand der **Browser-Einstellungen** (`navigator.languages`). Über die Seitenleiste, den Login-/Setup-Bildschirm oder unter **Einstellungen & Audit → Sprache & Sprachdateien (JSON)** lässt sich jederzeit manuell auf eine bestimmte Sprache oder zurück auf **Automatisch** umstellen.
+
+### Neue Sprache hinzufügen (nur eine JSON-Datei nötig)
+
+Jede Sprache liegt in einer eigenen JSON-Datei mit einem `_meta`-Block:
+
+```json
+{
+  "_meta": {
+    "code": "fr",
+    "name": "French",
+    "nativeName": "Français",
+    "dateLocale": "fr-FR"
+  },
+  "app": { "...": "..." }
+}
+```
+
+Es gibt zwei Möglichkeiten, eine neue Sprache einzubinden:
+
+1. **Ohne Neubau / im Docker-Container (Laufzeit)**: Lege z. B. `./data/locales/fr.json` (im Container `/app/data/locales/fr.json`) ab und klicke in den Einstellungen auf **Sprachdateien neu laden** (oder lade die Seite neu). Als Vorlage lässt sich in den Einstellungen direkt `de.json` oder `en.json` herunterladen.
+2. **Im Quellcode (Build-Zeit)**: Lege `<code >.json` unter `src/locales/` ab – Vite erkennt neue JSON-Dateien dort automatisch ohne Code-Änderungen.
+
+---
+
 ## YAML-Konfiguration & Notfall-Recovery über Linux-Konsole
 
 Die komplette Auth- und Server-Konfiguration liegt unter `./data/wiregate.yaml` (im Container `/app/data/wiregate.yaml`) und wird bei jeder Änderung in beiden Richtungen synchronisiert.
@@ -198,9 +228,8 @@ auth:
   localSelfRegisterEnabled: false
   localMinPasswordLength: 8
   ssoEnabled: false
-  googleSsoEnabled: true
-  oidcEnabled: false
-  ssoProviderName: Google Workspace / OIDC
+  oidcEnabled: true
+  ssoProviderName: OpenID Connect (OIDC)
   ssoIssuerUrl: ""
   ssoClientId: ""
   ssoClientSecret: ""
@@ -263,9 +292,11 @@ Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-P
 | Methode & Pfad | Zugriff | Funktion |
 | :--- | :--- | :--- |
 | `GET /api/health` | Öffentlich | Healthcheck (`{ status: "ok", service: "wiregate-control-plane" }`) |
+| `GET /api/locales` | Öffentlich | Liefert eigene JSON-Sprachdateien aus `${WIREGATE_DATA_DIR}/locales/` |
 | `GET /api/auth/config` | Öffentlich | Aktive Login-Optionen (`localAuthEnabled`, `ssoEnabled`, etc.) |
 | `POST /api/auth/local/login` | Öffentlich | Lokale Anmeldung mit Benutzername oder E-Mail |
-| `POST /api/auth/sso/google` | Öffentlich | Google-SSO-Anmeldung per Firebase ID-Token |
+| `POST /api/oidc/auth-url` | Öffentlich | Erzeugt OIDC-Authorization-URL inkl. PKCE (`S256`) & State |
+| `POST /api/auth/sso/oidc/exchange` | Öffentlich | Tauscht OIDC-Code serverseitig gegen Session (inkl. JWKS-Prüfung) |
 | `GET /api/clients` | Authentifiziert | Eigene Clients (oder `?scope=all` für Admins) |
 | `POST /api/clients` | Authentifiziert | Neuen Client erstellen (inkl. IPv6 ULA & optional `/56`–`/64`-Subnetz) |
 | `PATCH /api/clients/:id` | Eigentümer / Admin | Client umschalten, Keys rotieren, Subnetze/DNS/AllowedIPs ändern |
@@ -294,7 +325,9 @@ Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-P
 │   └── wgRuntime.ts           # WireGuard-Runtime (wg0.conf, wg-quick, wg syncconf, wg show)
 ├── src/
 │   ├── App.tsx                # Hauptanwendung & Navigation
-│   └── components/            # Login, Clients, Benutzer, Server-Einstellungen, Auth & Audit
-├── data/                      # Persistente Daten & wiregate.yaml (zur Laufzeit erstellt)
+│   ├── lib/i18n.tsx           # Autom. Spracherkennung & JSON-Locale-Loader
+│   ├── locales/               # Eingebaute Sprachdateien (de.json, en.json, ...)
+│   └── components/            # Login, Setup, Clients, Benutzer, Server-Einstellungen, Auth & Audit
+├── data/                      # Persistente Daten, wiregate.yaml & optionale data/locales/*.json
 └── wireguard/                 # Gemountetes /etc/wireguard für Docker
 ```

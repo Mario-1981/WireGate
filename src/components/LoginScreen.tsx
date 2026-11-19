@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import type { AuthPublicConfig } from '../types/wireguard';
 
 interface LoginScreenProps {
   authConfig: AuthPublicConfig;
   onLocalLogin: (identifier: string, password: string) => Promise<void>;
   onLocalRegister: (displayName: string, email: string, password: string) => Promise<void>;
-  onGoogleLogin: () => Promise<void>;
   onOidcLogin: () => Promise<void>;
   loading: boolean;
   error: string | null;
@@ -16,11 +17,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   authConfig,
   onLocalLogin,
   onLocalRegister,
-  onGoogleLogin,
   onOidcLogin,
   loading,
   error,
 }) => {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [displayName, setDisplayName] = useState('');
   const [identifier, setIdentifier] = useState('');
@@ -30,13 +31,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const showLocal = authConfig.localAuthEnabled;
-  const showGoogleSso = authConfig.ssoEnabled && authConfig.googleSsoEnabled;
   const showOidcSso =
     authConfig.ssoEnabled &&
     authConfig.oidcEnabled &&
     Boolean(authConfig.ssoIssuerUrl.trim()) &&
     Boolean(authConfig.ssoClientId.trim());
-  const showAnySso = showGoogleSso || showOidcSso;
+  const showAnySso = showOidcSso;
 
   const isBusy = loading || submitting;
   const displayError = localError || error;
@@ -46,7 +46,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLocalError(null);
     if (mode === 'register' && password.length < authConfig.localMinPasswordLength) {
       setLocalError(
-        `Das Passwort muss mindestens ${authConfig.localMinPasswordLength} Zeichen lang sein.`
+        t('login.errPasswordLength', { min: authConfig.localMinPasswordLength })
       );
       return;
     }
@@ -59,7 +59,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         await onLocalLogin(identifier.trim(), password);
       }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
+      setLocalError(err instanceof Error ? err.message : t('login.errFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -76,7 +76,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 relative">
+      <div className="fixed top-4 right-4 z-10">
+        <LanguageSwitcher compact />
+      </div>
+
       <div className="w-full max-w-[400px] space-y-6">
         <div className="flex flex-col items-center text-center">
           <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 flex items-center justify-center mb-4">
@@ -99,10 +103,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </svg>
           </div>
           <h1 className="font-display text-xl font-bold tracking-tight text-slate-900">
-            WireGate
+            {t('app.name')}
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            {mode === 'register' ? 'Lokales Benutzerkonto erstellen' : 'Anmelden'}
+            {mode === 'register' ? t('login.registerSubtitle') : t('login.signInSubtitle')}
           </p>
         </div>
 
@@ -118,7 +122,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               {mode === 'register' && (
                 <div>
                   <label htmlFor="login-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Name
+                    {t('login.nameLabel')}
                   </label>
                   <input
                     id="login-name"
@@ -127,7 +131,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     maxLength={100}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Max Mustermann"
+                    placeholder={t('login.namePlaceholder')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                   />
                 </div>
@@ -135,7 +139,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
               <div>
                 <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 mb-1">
-                  {mode === 'register' ? 'E-Mail-Adresse' : 'Benutzername oder E-Mail'}
+                  {mode === 'register' ? t('login.emailLabel') : t('login.usernameOrEmailLabel')}
                 </label>
                 <input
                   id="login-email"
@@ -144,14 +148,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={mode === 'register' ? 'name@firma.de' : 'admin oder name@firma.de'}
+                  placeholder={
+                    mode === 'register'
+                      ? t('login.emailPlaceholder')
+                      : t('login.usernameOrEmailPlaceholder')
+                  }
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div>
                 <label htmlFor="login-password" className="block text-xs font-medium text-slate-700 mb-1">
-                  Passwort
+                  {t('login.passwordLabel')}
                 </label>
                 <div className="relative">
                   <input
@@ -167,7 +175,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Passwort verbergen' : 'Passwort anzeigen'}
+                    aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -182,10 +190,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               >
                 <span>
                   {isBusy
-                    ? 'Anmeldung läuft...'
+                    ? t('login.signingIn')
                     : mode === 'register'
-                      ? 'Konto erstellen'
-                      : 'Anmelden'}
+                      ? t('login.registerButton')
+                      : t('login.signInButton')}
                 </span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
@@ -200,9 +208,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     }}
                     className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
-                    {mode === 'login'
-                      ? 'Neues lokales Konto registrieren'
-                      : 'Zurück zur Anmeldung'}
+                    {mode === 'login' ? t('login.switchToRegister') : t('login.switchToLogin')}
                   </button>
                 </div>
               )}
@@ -212,45 +218,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           {showLocal && showAnySso && (
             <div className="relative flex items-center">
               <div className="flex-grow border-t border-slate-200" />
-              <span className="px-3 text-xs text-slate-400">oder</span>
+              <span className="px-3 text-xs text-slate-400">{t('login.or')}</span>
               <div className="flex-grow border-t border-slate-200" />
             </div>
           )}
 
           {showAnySso && (
             <div className="space-y-2.5">
-              {showGoogleSso && (
-                <button
-                  type="button"
-                  onClick={() => handleSso(onGoogleLogin)}
-                  disabled={isBusy}
-                  className={`w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                    showLocal
-                      ? 'text-slate-800 bg-white border border-slate-300 hover:bg-slate-50'
-                      : 'text-white bg-slate-900 hover:bg-slate-800 font-semibold'
-                  }`}
-                >
-                  <span>Mit Google SSO anmelden</span>
-                </button>
-              )}
-
-              {showOidcSso && (
-                <button
-                  type="button"
-                  onClick={() => handleSso(onOidcLogin)}
-                  disabled={isBusy}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <span>Mit {authConfig.ssoProviderName || 'OIDC SSO'} anmelden</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleSso(onOidcLogin)}
+                disabled={isBusy}
+                className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  showLocal
+                    ? 'font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50'
+                    : 'font-semibold text-white bg-slate-900 hover:bg-slate-800'
+                }`}
+              >
+                <span>
+                  {t('login.oidcButton', {
+                    provider: authConfig.ssoProviderName || t('login.defaultProvider'),
+                  })}
+                </span>
+              </button>
             </div>
           )}
         </div>
 
         {authConfig.showDefaultHint && showLocal && (
           <p className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-            Notfall-Recovery aktiv: Bitte melde dich an und ändere anschließend das Passwort.
+            {t('login.recoveryHint')}
           </p>
         )}
       </div>

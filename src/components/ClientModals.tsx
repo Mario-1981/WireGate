@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, Download, RefreshCw, X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import {
   buildClientConfig,
   sanitizeFilename,
@@ -41,6 +42,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
   server,
   allowTargetUserSelect,
 }) => {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [targetUid, setTargetUid] = useState(currentUser.uid);
   const [allowedIPs, setAllowedIPs] = useState(server.defaultAllowedIPs);
@@ -110,7 +112,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('Bitte gib einen Gerätenamen ein.');
+      setError(t('clientModals.errDeviceName'));
       return;
     }
     setSubmitting(true);
@@ -134,7 +136,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verbindung konnte nicht erstellt werden.');
+      setError(err instanceof Error ? err.message : t('clientModals.errCreateFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -150,12 +152,12 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 id="create-client-title" className="font-display text-base font-semibold text-slate-900">
-            Neue VPN-Verbindung erstellen
+            {t('clientModals.createTitle')}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Modal schließen"
+            aria-label={t('clientModals.closeModal')}
             className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -171,7 +173,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
 
           <div>
             <label htmlFor="client-name" className="block text-sm font-medium text-slate-700 mb-1.5">
-              Geräte- / Verbindungsname
+              {t('clientModals.deviceNameLabel')}
             </label>
             <input
               id="client-name"
@@ -180,7 +182,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               maxLength={64}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="z. B. MacBook Pro Büro oder iPhone 16"
+              placeholder={t('clientModals.deviceNamePlaceholder')}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
             />
           </div>
@@ -188,7 +190,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
           {allowTargetUserSelect && allUsers.length > 0 && (
             <div>
               <label htmlFor="client-owner" className="block text-sm font-medium text-slate-700 mb-1.5">
-                Zugewiesener Benutzer
+                {t('clientModals.assignedUserLabel')}
               </label>
               <select
                 id="client-owner"
@@ -198,7 +200,12 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               >
                 {allUsers.map((u) => (
                   <option key={u.uid} value={u.uid}>
-                    {u.displayName} ({u.email}) — {u.connectionCount}/{u.maxConnections} genutzt
+                    {t('clientModals.userQuotaOption', {
+                      name: u.displayName,
+                      email: u.email,
+                      used: u.connectionCount,
+                      max: u.maxConnections,
+                    })}
                   </option>
                 ))}
               </select>
@@ -206,9 +213,12 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
           )}
 
           <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
-            <span>Verfügbares Kontingent für {selectedTarget.displayName}</span>
+            <span>{t('clientModals.availableQuota', { name: selectedTarget.displayName })}</span>
             <span className="font-mono font-semibold tabular-nums text-slate-900">
-              {selectedTarget.connectionCount} / {selectedTarget.maxConnections} Verbindungen
+              {t('clientModals.connectionsCount', {
+                used: selectedTarget.connectionCount,
+                max: selectedTarget.maxConnections,
+              })}
             </span>
           </div>
 
@@ -221,7 +231,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                   onChange={(e) => handleToggleAssignSubnet(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                 />
-                <span>Ganzes IPv6-Subnetz (/56 bis /64 ULA) an Client routen (Router / LAN)</span>
+                <span>{t('clientModals.routeIpv6SubnetLabel')}</span>
               </label>
 
               {assignIpv6Subnet && (
@@ -232,7 +242,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                         htmlFor="client-ipv6-prefix"
                         className="block text-xs font-medium text-slate-700 mb-1"
                       >
-                        Netzgröße
+                        {t('clientModals.subnetSizeLabel')}
                       </label>
                       <select
                         id="client-ipv6-prefix"
@@ -256,7 +266,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                         htmlFor="client-ipv6-subnets"
                         className="block text-xs font-medium text-slate-700 mb-1"
                       >
-                        Geroutete IPv6-Subnetze (fd..., kommagetrennt)
+                        {t('clientModals.routedIpv6SubnetsLabel')}
                       </label>
                       <input
                         id="client-ipv6-subnets"
@@ -264,13 +274,13 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                         maxLength={200}
                         value={ipv6RoutedSubnets}
                         onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
-                        placeholder="z. B. fd00:8:1:100::/56 oder fd00:8:1:1::/64"
+                        placeholder={t('clientModals.routedIpv6Placeholder')}
                         className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                       />
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Erlaubt sind Präfixe von /56 bis /64. Wird im Server-Peer als AllowedIPs hinterlegt und über NAT66 ins IPv6-Internet übersetzt.
+                    {t('clientModals.routedIpv6Hint')}
                   </p>
                 </div>
               )}
@@ -285,7 +295,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                 onChange={(e) => setUsePresharedKey(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
               />
-              <span>Zusätzlichen PresharedKey (PSK) generieren</span>
+              <span>{t('clientModals.generatePsk')}</span>
             </label>
 
             <button
@@ -293,7 +303,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               onClick={() => setShowAdvanced((v) => !v)}
               className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap"
             >
-              {showAdvanced ? 'Erweitert ausblenden' : 'Erweiterte Optionen'}
+              {showAdvanced ? t('clientModals.hideAdvanced') : t('clientModals.showAdvanced')}
             </button>
           </div>
 
@@ -301,7 +311,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
             <div className="space-y-3 pt-2 border-t border-slate-200">
               <div>
                 <label htmlFor="client-allowed-ips" className="block text-xs font-medium text-slate-700 mb-1">
-                  AllowedIPs (Tunnel-Routing)
+                  {t('clientModals.allowedIpsLabel')}
                 </label>
                 <input
                   id="client-allowed-ips"
@@ -315,7 +325,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="client-dns" className="block text-xs font-medium text-slate-700 mb-1">
-                    DNS-Server
+                    {t('clientModals.dnsServerLabel')}
                   </label>
                   <input
                     id="client-dns"
@@ -328,7 +338,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                 </div>
                 <div>
                   <label htmlFor="client-keepalive" className="block text-xs font-medium text-slate-700 mb-1">
-                    PersistentKeepalive (Sek.)
+                    {t('clientModals.keepaliveLabel')}
                   </label>
                   <input
                     id="client-keepalive"
@@ -343,7 +353,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               </div>
               <div>
                 <label htmlFor="client-notes" className="block text-xs font-medium text-slate-700 mb-1">
-                  Notiz (optional)
+                  {t('clientModals.notesOptionalLabel')}
                 </label>
                 <input
                   id="client-notes"
@@ -351,7 +361,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                   maxLength={240}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="z. B. Firmenlaptop für Außendienst"
+                  placeholder={t('clientModals.notesPlaceholder')}
                   className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
@@ -364,14 +374,14 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Abbrechen
+              {t('clientModals.cancel')}
             </button>
             <button
               type="submit"
               disabled={submitting}
               className="px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              {submitting ? 'Wird generiert...' : 'Verbindung erstellen'}
+              {submitting ? t('clientModals.creatingButton') : t('clientModals.createButton')}
             </button>
           </div>
         </form>
@@ -391,6 +401,7 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
   server,
   onClose,
 }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   if (!client) return null;
@@ -423,14 +434,14 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
               {client.ipv4Address}/32
               {server.ipv6Enabled && client.ipv6Address ? ` · ${client.ipv6Address}/128` : ''}
-              {client.ipv6RoutedSubnets ? ` · Subnetz: ${client.ipv6RoutedSubnets}` : ''}
+              {client.ipv6RoutedSubnets ? ` · ${t('clients.subnetPrefix', { subnets: client.ipv6RoutedSubnets })}` : ''}
               {` · ${server.endpoint}:${server.listenPort}`}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Modal schließen"
+            aria-label={t('clientModals.closeModal')}
             className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -443,14 +454,14 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
               <QRCodeSVG value={configText} size={196} level="M" includeMargin={false} />
             </div>
             <p className="text-xs text-slate-500 text-center mt-3 leading-relaxed">
-              Mit der offiziellen WireGuard-App auf iOS oder Android scannen.
+              {t('clientModals.qrScanHint')}
             </p>
           </div>
 
           <div className="md:col-span-7 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700">
-                Konfigurationsdatei (.conf)
+                {t('clientModals.configFileLabel')}
               </span>
               <button
                 type="button"
@@ -458,7 +469,7 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Kopiert' : 'Kopieren'}</span>
+                <span>{copied ? t('clientModals.copied') : t('clientModals.copy')}</span>
               </button>
             </div>
             <pre className="bg-slate-900 text-slate-100 rounded-lg p-3.5 text-xs font-mono overflow-x-auto leading-relaxed max-h-64">
@@ -473,7 +484,7 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
             onClick={onClose}
             className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
           >
-            Schließen
+            {t('clientModals.close')}
           </button>
           <button
             type="button"
@@ -481,7 +492,7 @@ export const ClientConfigModal: React.FC<ClientConfigModalProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-4 h-4" />
-            <span>Als .conf herunterladen</span>
+            <span>{t('clientModals.downloadConf')}</span>
           </button>
         </div>
       </div>
@@ -517,6 +528,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [allowedIPs, setAllowedIPs] = useState('');
   const [dns, setDns] = useState('');
@@ -566,7 +578,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('Bitte einen Namen angeben.');
+      setError(t('clientModals.errNameRequired'));
       return;
     }
     setSaving(true);
@@ -585,7 +597,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : t('clientModals.errSaveFailed'));
     } finally {
       setSaving(false);
     }
@@ -602,7 +614,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 id="edit-client-title" className="font-display text-base font-semibold text-slate-900">
-              Verbindung bearbeiten
+              {t('clientModals.editTitle')}
             </h2>
             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
               {client.ipv4Address}
@@ -613,7 +625,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Modal schließen"
+            aria-label={t('clientModals.closeModal')}
             className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -629,7 +641,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
 
           <div>
             <label htmlFor="edit-name" className="block text-sm font-medium text-slate-700 mb-1">
-              Name
+              {t('clientModals.nameLabel')}
             </label>
             <input
               id="edit-name"
@@ -644,7 +656,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
 
           <div>
             <label htmlFor="edit-allowed" className="block text-sm font-medium text-slate-700 mb-1">
-              AllowedIPs
+              {t('clientModals.allowedIpsShort')}
             </label>
             <input
               id="edit-allowed"
@@ -660,7 +672,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="edit-dns" className="block text-sm font-medium text-slate-700 mb-1">
-                DNS
+                {t('clientModals.dnsShort')}
               </label>
               <input
                 id="edit-dns"
@@ -673,7 +685,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
             </div>
             <div>
               <label htmlFor="edit-keepalive" className="block text-sm font-medium text-slate-700 mb-1">
-                PersistentKeepalive (Sek.)
+                {t('clientModals.keepaliveLabel')}
               </label>
               <input
                 id="edit-keepalive"
@@ -691,11 +703,11 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                 <label htmlFor="edit-ipv6-subnets" className="block text-sm font-medium text-slate-700">
-                  Geroutete IPv6-Subnetze (ULA fd..., /56 bis /64)
+                  {t('clientModals.routedIpv6EditLabel')}
                 </label>
                 <div className="inline-flex items-center gap-1.5">
                   <select
-                    aria-label="Subnetz-Präfixlänge"
+                    aria-label={t('clientModals.subnetPrefixAria')}
                     value={editSubnetPrefixLen}
                     onChange={(e) => setEditSubnetPrefixLen(Number(e.target.value))}
                     className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
@@ -715,7 +727,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                     onClick={handleAssignNextSubnet}
                     className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap"
                   >
-                    Nächstes /{editSubnetPrefixLen} zuweisen
+                    {t('clientModals.assignNextSubnet', { prefix: editSubnetPrefixLen })}
                   </button>
                 </div>
               </div>
@@ -725,7 +737,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                 maxLength={200}
                 value={ipv6RoutedSubnets}
                 onChange={(e) => setIpv6RoutedSubnets(e.target.value)}
-                placeholder="z. B. fd00:8:1:100::/56, fd00:8:1:1::/64"
+                placeholder="fd00:8:1:100::/56, fd00:8:1:1::/64"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
               />
             </div>
@@ -733,7 +745,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
 
           <div>
             <label htmlFor="edit-notes" className="block text-sm font-medium text-slate-700 mb-1">
-              Notiz
+              {t('clientModals.notesLabel')}
             </label>
             <input
               id="edit-notes"
@@ -754,9 +766,9 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
             />
             <span className="text-xs text-amber-900 leading-relaxed">
               <span className="font-semibold inline-flex items-center gap-1">
-                <RefreshCw className="w-3 h-3" /> Schlüsselpaar rotieren:
+                <RefreshCw className="w-3 h-3" /> {t('clientModals.rotateKeysTitle')}
               </span>{' '}
-              Erzeugt einen neuen Private- und Public-Key. Bestehende Geräte müssen die neue .conf importieren.
+              {t('clientModals.rotateKeysDesc')}
             </span>
           </label>
 
@@ -766,14 +778,14 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Abbrechen
+              {t('clientModals.cancel')}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              {saving ? 'Speichert...' : 'Änderungen speichern'}
+              {saving ? t('clientModals.saving') : t('clientModals.saveChanges')}
             </button>
           </div>
         </form>

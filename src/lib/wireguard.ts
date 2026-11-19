@@ -401,8 +401,9 @@ export function generateSafeDocId(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${hex}`;
 }
 
-export function formatGermanDate(
-  dateInput: string | Date | { toDate?: () => Date } | null | undefined
+export function formatLocalizedDate(
+  dateInput: string | Date | { toDate?: () => Date } | null | undefined,
+  locale = 'de-DE'
 ): string {
   if (!dateInput) return '—';
   let date: Date;
@@ -414,11 +415,27 @@ export function formatGermanDate(
     date = dateInput as Date;
   }
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('de-DE', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat('en-US', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  }
+}
+
+export function formatGermanDate(
+  dateInput: string | Date | { toDate?: () => Date } | null | undefined
+): string {
+  return formatLocalizedDate(dateInput, 'de-DE');
 }

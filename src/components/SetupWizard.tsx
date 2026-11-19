@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle2, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import type { AuthPublicConfig, ServerSettings } from '../types/wireguard';
 
 interface SetupWizardProps {
@@ -20,6 +22,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   server,
   onComplete,
 }) => {
+  const { t } = useI18n();
   const defaultHost = useMemo(() => {
     if (typeof window === 'undefined') return server.endpoint;
     const host = window.location.hostname;
@@ -50,21 +53,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
     const cleanUser = username.trim();
     if (cleanUser.length < 3 || cleanUser.length > 48 || !/^[a-zA-Z0-9._@-]+$/.test(cleanUser)) {
-      setError(
-        'Der Admin-Benutzername muss 3–48 Zeichen lang sein (erlaubt: Buchstaben, Ziffern, . _ @ -).'
-      );
+      setError(t('setup.errUsername'));
       return;
     }
     if (email.trim() && !email.includes('@')) {
-      setError('Bitte eine gültige E-Mail-Adresse eingeben oder das Feld leer lassen.');
+      setError(t('setup.errEmail'));
       return;
     }
     if (password.length < minLen) {
-      setError(`Das Passwort muss mindestens ${minLen} Zeichen lang sein.`);
+      setError(t('setup.errPasswordLength', { min: minLen }));
       return;
     }
     if (password !== confirmPassword) {
-      setError('Die beiden Passwörter stimmen nicht überein.');
+      setError(t('setup.errPasswordMismatch'));
       return;
     }
 
@@ -79,14 +80,18 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         listenPort: Number(listenPort) || 51820,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ersteinrichtung fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : t('setup.errFailed'));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 relative">
+      <div className="fixed top-4 right-4 z-10">
+        <LanguageSwitcher compact />
+      </div>
+
       <div className="w-full max-w-[480px] space-y-6">
         <div className="flex flex-col items-center text-center">
           <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 flex items-center justify-center mb-4">
@@ -109,19 +114,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             </svg>
           </div>
           <h1 className="font-display text-xl font-bold tracking-tight text-slate-900">
-            WireGate Ersteinrichtung
+            {t('setup.title')}
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Lege zum ersten Start dein Administrator-Konto und dein Passwort fest.
+            {t('setup.subtitle')}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-start gap-2.5 bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-            <span>
-              Es gibt keinen festen Standard-Benutzer mehr. Nach dem Anlegen wirst du direkt als Administrator angemeldet.
-            </span>
+            <span>{t('setup.infoBanner')}</span>
           </div>
 
           {error && (
@@ -132,13 +135,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
           <div className="space-y-3.5">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              1. Administrator-Zugang
+              {t('setup.step1')}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="setup-username" className="block text-xs font-medium text-slate-700 mb-1">
-                  Admin-Benutzername *
+                  {t('setup.usernameLabel')}
                 </label>
                 <input
                   id="setup-username"
@@ -150,13 +153,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="z. B. admin"
+                  placeholder={t('setup.usernamePlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
               <div>
                 <label htmlFor="setup-display-name" className="block text-xs font-medium text-slate-700 mb-1">
-                  Anzeigename (optional)
+                  {t('setup.displayNameLabel')}
                 </label>
                 <input
                   id="setup-display-name"
@@ -164,7 +167,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   maxLength={100}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Administrator"
+                  placeholder={t('setup.displayNamePlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
@@ -172,7 +175,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
             <div>
               <label htmlFor="setup-email" className="block text-xs font-medium text-slate-700 mb-1">
-                E-Mail-Adresse (optional)
+                {t('setup.emailLabel')}
               </label>
               <input
                 id="setup-email"
@@ -180,14 +183,14 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@beispiel.de (sonst <benutzername>@wiregate.local)"
+                placeholder={t('setup.emailPlaceholder')}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
               />
             </div>
 
             <div>
               <label htmlFor="setup-password" className="block text-xs font-medium text-slate-700 mb-1">
-                Admin-Passwort * (min. {minLen} Zeichen)
+                {t('setup.passwordLabel', { min: minLen })}
               </label>
               <div className="relative">
                 <input
@@ -204,7 +207,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Passwort verbergen' : 'Passwort anzeigen'}
+                  aria-label={showPassword ? t('setup.hidePassword') : t('setup.showPassword')}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -215,7 +218,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label htmlFor="setup-password-confirm" className="block text-xs font-medium text-slate-700">
-                  Passwort bestätigen *
+                  {t('setup.confirmPasswordLabel')}
                 </label>
                 {confirmPassword.length > 0 && (
                   <span
@@ -224,7 +227,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                     }`}
                   >
                     {passwordsMatch && <CheckCircle2 className="w-3 h-3" />}
-                    {passwordsMatch ? 'Stimmt überein' : 'Stimmt nicht überein'}
+                    {passwordsMatch ? t('setup.passwordsMatch') : t('setup.passwordsMismatch')}
                   </span>
                 )}
               </div>
@@ -244,12 +247,12 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
           <div className="pt-4 border-t border-slate-200 space-y-3">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              2. WireGuard Server-Basis (optional anpassbar)
+              {t('setup.step2')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <label htmlFor="setup-endpoint" className="block text-xs font-medium text-slate-700 mb-1">
-                  Öffentlicher Endpunkt (Host / IP)
+                  {t('setup.endpointLabel')}
                 </label>
                 <input
                   id="setup-endpoint"
@@ -257,13 +260,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   maxLength={253}
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder="vpn.beispiel.de"
+                  placeholder={t('setup.endpointPlaceholder')}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
               <div>
                 <label htmlFor="setup-port" className="block text-xs font-medium text-slate-700 mb-1">
-                  UDP-Port
+                  {t('setup.portLabel')}
                 </label>
                 <input
                   id="setup-port"
@@ -283,7 +286,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             disabled={submitting}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <span>{submitting ? 'Wird eingerichtet...' : 'Einrichtung abschließen & anmelden'}</span>
+            <span>{submitting ? t('setup.submitting') : t('setup.submit')}</span>
             <ArrowRight className="w-4 h-4 shrink-0" />
           </button>
         </form>

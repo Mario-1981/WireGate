@@ -96,7 +96,6 @@ export interface AuditLog {
 
 export interface AuthPublicConfig {
   ssoEnabled: boolean;
-  googleSsoEnabled: boolean;
   oidcEnabled: boolean;
   ssoProviderName: string;
   ssoIssuerUrl: string;

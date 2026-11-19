@@ -9,6 +9,7 @@ import type {
   UserStatus,
   WireGuardClient,
 } from '../types/wireguard';
+import { translateStatic } from './i18n';
 
 const TOKEN_STORAGE_KEY = 'wiregate_session_token';
 
@@ -62,7 +63,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     const errMsg =
       typeof parsed.error === 'string' && parsed.error
         ? parsed.error
-        : `Anfrage fehlgeschlagen (${res.status})`;
+        : translateStatic('errors.requestFailed', { status: res.status });
     throw new Error(errMsg);
   }
 
@@ -155,7 +156,10 @@ export async function changeOwnPassword(
   });
 }
 
-export async function googleSsoLogin(idToken: string): Promise<{
+export async function exchangeOidcCode(
+  code: string,
+  state: string
+): Promise<{
   token: string;
   user: UserProfile;
   serverSettings: ServerSettings;
@@ -164,9 +168,9 @@ export async function googleSsoLogin(idToken: string): Promise<{
     token: string;
     user: UserProfile;
     serverSettings: ServerSettings;
-  }>('/api/auth/sso/google', {
+  }>('/api/auth/sso/oidc/exchange', {
     method: 'POST',
-    body: JSON.stringify({ idToken }),
+    body: JSON.stringify({ code, state }),
   });
   setStoredToken(res.token);
   return res;

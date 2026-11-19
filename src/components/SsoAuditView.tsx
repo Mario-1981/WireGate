@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Download, ExternalLink, RefreshCw, Save, Search } from 'lucide-react';
-import { formatGermanDate, triggerFileDownload } from '../lib/wireguard';
+import { Check, Copy, Download, ExternalLink, Globe, RefreshCw, Save, Search } from 'lucide-react';
+import { triggerFileDownload } from '../lib/wireguard';
+import { useI18n } from '../lib/i18n';
 import type {
   AuditLog,
   AuthPublicConfig,
@@ -32,9 +33,21 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
   onReloadConfigYaml,
   onSaveAuthSettings,
 }) => {
-  // SSO settings
+  const {
+    t,
+    formatDate,
+    languageSetting,
+    resolvedLanguage,
+    detectedBrowserLanguage,
+    availableLocales,
+    customLocalesDir,
+    setLanguage,
+    reloadLocales,
+    getRawLocaleJson,
+  } = useI18n();
+
+  // SSO settings (pure self-hosted OpenID Connect)
   const [ssoEnabled, setSsoEnabled] = useState(authConfig.ssoEnabled);
-  const [googleSsoEnabled, setGoogleSsoEnabled] = useState(authConfig.googleSsoEnabled);
   const [oidcEnabled, setOidcEnabled] = useState(authConfig.oidcEnabled);
   const [ssoProviderName, setSsoProviderName] = useState(authConfig.ssoProviderName);
   const [ssoIssuerUrl, setSsoIssuerUrl] = useState(authConfig.ssoIssuerUrl);
@@ -54,6 +67,8 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [reloadingYaml, setReloadingYaml] = useState(false);
+  const [reloadingLocales, setReloadingLocales] = useState(false);
+  const [localeNotice, setLocaleNotice] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
@@ -65,9 +80,13 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
       ? `${window.location.origin}/auth/oidc/callback`
       : '/auth/oidc/callback';
 
+  const detectedLocaleMeta = availableLocales.find((l) => l.code === detectedBrowserLanguage);
+  const detectedLabel = detectedLocaleMeta
+    ? `${detectedLocaleMeta.nativeName} (${detectedLocaleMeta.code})`
+    : detectedBrowserLanguage.toUpperCase();
+
   useEffect(() => {
     setSsoEnabled(authConfig.ssoEnabled);
-    setGoogleSsoEnabled(authConfig.googleSsoEnabled);
     setOidcEnabled(authConfig.oidcEnabled);
     setSsoProviderName(authConfig.ssoProviderName);
     setSsoIssuerUrl(authConfig.ssoIssuerUrl);
@@ -90,7 +109,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
 
   const handleToggleSso = (checked: boolean) => {
     if (!checked && !localAuthEnabled) {
-      setError('Mindestens eine Anmeldemethode (SSO oder Lokal) muss aktiviert bleiben.');
+      setError(t('authAudit.errAtLeastOneMethod'));
       return;
     }
     setError(null);
@@ -99,7 +118,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
 
   const handleToggleLocal = (checked: boolean) => {
     if (!checked && !ssoEnabled) {
-      setError('Mindestens eine Anmeldemethode (SSO oder Lokal) muss aktiviert bleiben.');
+      setError(t('authAudit.errAtLeastOneMethod'));
       return;
     }
     setError(null);
@@ -112,11 +131,11 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
     setNotice(null);
 
     if (!ssoEnabled && !localAuthEnabled) {
-      setError('Mindestens eine Anmeldemethode (SSO oder Lokal) muss aktiviert bleiben.');
+      setError(t('authAudit.errAtLeastOneMethod'));
       return;
     }
-    if (ssoEnabled && !googleSsoEnabled && !oidcEnabled) {
-      setError('Wenn SSO aktiviert ist, muss mindestens Google SSO oder externes OIDC aktiv sein.');
+    if (ssoEnabled && (!oidcEnabled || !ssoIssuerUrl.trim() || !ssoClientId.trim())) {
+      setError(t('authAudit.errOidcRequiredFields'));
       return;
     }
 
@@ -125,9 +144,8 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
       await onSaveAuthSettings({
         authConfig: {
           ssoEnabled,
-          googleSsoEnabled,
           oidcEnabled,
-          ssoProviderName: ssoProviderName.trim(),
+          ssoProviderName: ssoProviderName.trim() || 'OpenID Connect (OIDC)',
           ssoIssuerUrl: ssoIssuerUrl.trim(),
           ssoClientId: ssoClientId.trim(),
           localAuthEnabled,
@@ -138,9 +156,9 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
         ssoAutoProvision,
         ssoClientSecret: ssoClientSecret.trim(),
       });
-      setNotice('Authentifizierungs-Einstellungen (SSO & Lokal) gespeichert.');
+      setNotice(t('authAudit.noticeAuthSaved'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : t('authAudit.errSave'));
     } finally {
       setSaving(false);
     }
@@ -149,7 +167,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
   const handleTestOidcPopup = async () => {
     setError(null);
     if (!ssoIssuerUrl.trim() || !ssoClientId.trim()) {
-      setError('Bitte zuerst OIDC Issuer-URL und Client-ID hinterlegen.');
+      setError(t('authAudit.errTestMissingFields'));
       return;
     }
     try {
@@ -164,11 +182,22 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
       });
       const data = (await response.json()) as { url?: string; error?: string };
       if (!response.ok || !data.url) {
-        throw new Error(data.error || 'OIDC Authorization-URL konnte nicht erstellt werden.');
+        throw new Error(data.error || t('login.errOidcUrl'));
       }
       window.open(data.url, 'oidc_sso_popup', 'width=600,height=700');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'OIDC Test fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : t('authAudit.errOidcTestFailed'));
+    }
+  };
+
+  const handleReloadLocales = async () => {
+    setReloadingLocales(true);
+    setLocaleNotice(null);
+    try {
+      const count = await reloadLocales();
+      setLocaleNotice(t('language.reloadedNotice', { count }));
+    } finally {
+      setReloadingLocales(false);
     }
   };
 
@@ -184,6 +213,102 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Section 0: Language & JSON Locale Files */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+              <Globe className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                {t('language.sectionTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t('language.sectionDescription')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                triggerFileDownload(`${resolvedLanguage}.json`, getRawLocaleJson(resolvedLanguage))
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t('language.downloadTemplate', { code: resolvedLanguage })}</span>
+            </button>
+            <button
+              type="button"
+              disabled={reloadingLocales}
+              onClick={handleReloadLocales}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{reloadingLocales ? t('language.reloading') : t('language.reloadLocales')}</span>
+            </button>
+          </div>
+        </div>
+
+        {localeNotice && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900">
+            {localeNotice}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          <div>
+            <label htmlFor="settings-language" className="block text-xs font-medium text-slate-700 mb-1">
+              {t('language.selectLabel')}
+            </label>
+            <select
+              id="settings-language"
+              value={languageSetting}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-emerald-700 cursor-pointer"
+            >
+              <option value="auto">{t('language.auto', { detected: detectedLabel })}</option>
+              {availableLocales.map((loc) => (
+                <option key={loc.code} value={loc.code}>
+                  {loc.nativeName} ({loc.code.toUpperCase()})
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-slate-500 mt-1.5">
+              {t('language.detectedHint', { language: detectedLabel })}
+            </p>
+          </div>
+
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-slate-700">
+              {t('language.availableLocales', { count: availableLocales.length })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableLocales.map((loc) => (
+                <button
+                  key={loc.code}
+                  type="button"
+                  onClick={() => setLanguage(loc.code)}
+                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                    resolvedLanguage === loc.code
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {loc.nativeName} <span className="font-mono text-[11px] opacity-75">({loc.code}.json)</span>
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+              {t('language.customPathHint', { path: customLocalesDir })}
+            </p>
+          </div>
+        </div>
+      </div>
+
       <form onSubmit={handleSave} className="space-y-6">
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-sm text-red-800">
@@ -201,10 +326,10 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Lokale Benutzerverwaltung (E-Mail &amp; Passwort)
+                {t('authAudit.localTitle')}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Steuere, ob die lokale Passwort-Anmeldung auf der Login-Seite aktiv ist und ob Benutzer sich selbst registrieren dürfen.
+                {t('authAudit.localDesc')}
               </p>
             </div>
 
@@ -225,7 +350,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                 />
               </button>
               <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
-                {localAuthEnabled ? 'Aktiviert' : 'Abgeschaltet'}
+                {localAuthEnabled ? t('authAudit.enabled') : t('authAudit.disabled')}
               </span>
             </label>
           </div>
@@ -238,12 +363,12 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                 onChange={(e) => setLocalSelfRegisterEnabled(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-700"
               />
-              <span>Selbstregistrierung auf Login-Seite erlauben (Standard: nur Admin-Anlage)</span>
+              <span>{t('authAudit.allowSelfRegister')}</span>
             </label>
 
             <div>
               <label htmlFor="local-min-pw" className="block text-xs font-medium text-slate-700 mb-1">
-                Minimale Passwortlänge (Zeichen)
+                {t('authAudit.minPasswordLength')}
               </label>
               <input
                 id="local-min-pw"
@@ -263,10 +388,10 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                SSO &amp; OIDC-Konfiguration
+                {t('authAudit.oidcTitle')}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Aktiviere oder deaktiviere SSO-Login (Google SSO und optionale externe OIDC-Provider wie Keycloak, Authentik, Entra ID).
+                {t('authAudit.oidcDesc')}
               </p>
             </div>
 
@@ -287,7 +412,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                 />
               </button>
               <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
-                {ssoEnabled ? 'Aktiviert' : 'Abgeschaltet'}
+                {ssoEnabled ? t('authAudit.enabled') : t('authAudit.disabled')}
               </span>
             </label>
           </div>
@@ -297,20 +422,11 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
               <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={googleSsoEnabled}
-                  onChange={(e) => setGoogleSsoEnabled(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-emerald-700"
-                />
-                <span>Google SSO anzeigen</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
                   checked={oidcEnabled}
                   onChange={(e) => setOidcEnabled(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-700"
                 />
-                <span>Externen OIDC-Provider anzeigen</span>
+                <span>{t('authAudit.showOidcLogin')}</span>
               </label>
               <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
                 <input
@@ -319,13 +435,13 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   onChange={(e) => setSsoAutoProvision(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-700"
                 />
-                <span>Neue SSO-Nutzer automatisch der User-Gruppe zuweisen (Limit: {server.defaultConnectionLimit})</span>
+                <span>{t('authAudit.autoProvision', { limit: server.defaultConnectionLimit })}</span>
               </label>
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg p-4">
               <div className="space-y-1 min-w-0">
-                <div className="text-xs font-semibold text-slate-700">OIDC Callback / Redirect URI</div>
+                <div className="text-xs font-semibold text-slate-700">{t('authAudit.redirectUriLabel')}</div>
                 <div className="font-mono text-xs text-slate-900 truncate">{redirectUri}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -339,7 +455,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
                 >
                   {copiedRedirect ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedRedirect ? 'Kopiert' : 'URI kopieren'}</span>
+                  <span>{copiedRedirect ? t('authAudit.copied') : t('authAudit.copyUri')}</span>
                 </button>
                 <button
                   type="button"
@@ -347,7 +463,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>OIDC testen</span>
+                  <span>{t('authAudit.testOidc')}</span>
                 </button>
               </div>
             </div>
@@ -355,7 +471,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="sso-provider-name" className="block text-xs font-medium text-slate-700 mb-1">
-                  Anzeigename des OIDC-Providers
+                  {t('authAudit.providerNameLabel')}
                 </label>
                 <input
                   id="sso-provider-name"
@@ -363,14 +479,14 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   maxLength={64}
                   value={ssoProviderName}
                   onChange={(e) => setSsoProviderName(e.target.value)}
-                  placeholder="z. B. Authentik / Keycloak"
+                  placeholder={t('authAudit.providerNamePlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div>
                 <label htmlFor="sso-domains" className="block text-xs font-medium text-slate-700 mb-1">
-                  Erlaubte E-Mail-Domains (kommagetrennt, leer = alle)
+                  {t('authAudit.allowedDomainsLabel')}
                 </label>
                 <input
                   id="sso-domains"
@@ -378,14 +494,14 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   maxLength={300}
                   value={ssoAllowedDomains}
                   onChange={(e) => setSsoAllowedDomains(e.target.value)}
-                  placeholder="z. B. firma.de, tochter.de"
+                  placeholder={t('authAudit.allowedDomainsPlaceholder')}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div>
                 <label htmlFor="sso-issuer" className="block text-xs font-medium text-slate-700 mb-1">
-                  OIDC Issuer URL
+                  {t('authAudit.issuerUrlLabel')}
                 </label>
                 <input
                   id="sso-issuer"
@@ -393,14 +509,14 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   maxLength={300}
                   value={ssoIssuerUrl}
                   onChange={(e) => setSsoIssuerUrl(e.target.value)}
-                  placeholder="https://auth.firma.de/application/o/wiregate"
+                  placeholder={t('authAudit.issuerUrlPlaceholder')}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
                 />
               </div>
 
               <div>
                 <label htmlFor="sso-client-id" className="block text-xs font-medium text-slate-700 mb-1">
-                  OIDC Client ID
+                  {t('authAudit.clientIdLabel')}
                 </label>
                 <input
                   id="sso-client-id"
@@ -414,7 +530,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
 
               <div className="md:col-span-2">
                 <label htmlFor="sso-client-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                  OIDC Client Secret (gesichert in settings_private)
+                  {t('authAudit.clientSecretLabel')}
                 </label>
                 <input
                   id="sso-client-secret"
@@ -436,7 +552,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
               className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-4 h-4" />
-              <span>{saving ? 'Speichert...' : 'Auth-Einstellungen speichern'}</span>
+              <span>{saving ? t('authAudit.saving') : t('authAudit.saveAuthSettings')}</span>
             </button>
           </div>
         </div>
@@ -448,10 +564,10 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-slate-900">
-                YAML-Konfiguration &amp; Konsolen-Wiederherstellung
+                {t('authAudit.yamlTitle')}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 break-all">
-                Pfad: <span className="font-mono text-slate-800">{configYaml.path}</span> — Änderungen über die Linux-Konsole werden automatisch übernommen. Setze <span className="font-mono text-slate-800">recovery.resetAdminToDefault: true</span>, um <span className="font-mono text-slate-800">admin</span> / <span className="font-mono text-slate-800">Admin!2026</span> wiederherzustellen.
+                {t('authAudit.yamlDesc', { path: configYaml.path })}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -465,7 +581,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
               >
                 {copiedYaml ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedYaml ? 'Kopiert' : 'Kopieren'}</span>
+                <span>{copiedYaml ? t('authAudit.copied') : t('authAudit.copy')}</span>
               </button>
               <button
                 type="button"
@@ -484,9 +600,9 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                     setError(null);
                     try {
                       await onReloadConfigYaml();
-                      setNotice('YAML-Konfiguration von Festplatte neu eingelesen.');
+                      setNotice(t('authAudit.noticeYamlReloaded'));
                     } catch (err) {
-                      setError(err instanceof Error ? err.message : 'YAML-Reload fehlgeschlagen.');
+                      setError(err instanceof Error ? err.message : t('authAudit.errYamlReload'));
                     } finally {
                       setReloadingYaml(false);
                     }
@@ -494,7 +610,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{reloadingYaml ? 'Lädt...' : 'Neu laden'}</span>
+                  <span>{reloadingYaml ? t('authAudit.reloading') : t('authAudit.reloadYaml')}</span>
                 </button>
               )}
             </div>
@@ -511,10 +627,10 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
         <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Sicherheits- &amp; Audit-Protokoll
+              {t('authAudit.auditTitle')}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unveränderliche Aufzeichnung aller Anmeldungen, Client-Aktionen und Gruppenänderungen.
+              {t('authAudit.auditDesc')}
             </p>
           </div>
           <div className="relative w-full sm:w-72">
@@ -523,7 +639,7 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
               type="search"
               value={logSearch}
               onChange={(e) => setLogSearch(e.target.value)}
-              placeholder="Protokoll filtern..."
+              placeholder={t('authAudit.filterPlaceholder')}
               className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-700"
             />
           </div>
@@ -533,24 +649,24 @@ export const SsoAuditView: React.FC<SsoAuditViewProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                <th className="py-2.5 px-4">Zeitpunkt</th>
-                <th className="py-2.5 px-4">Akteur</th>
-                <th className="py-2.5 px-4">Ereignis</th>
-                <th className="py-2.5 px-4">Details</th>
+                <th className="py-2.5 px-4">{t('authAudit.colTime')}</th>
+                <th className="py-2.5 px-4">{t('authAudit.colActor')}</th>
+                <th className="py-2.5 px-4">{t('authAudit.colEvent')}</th>
+                <th className="py-2.5 px-4">{t('authAudit.colDetails')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
               {filteredLogs.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="py-8 px-4 text-center text-slate-500">
-                    Keine Protokolleinträge vorhanden.
+                    {t('authAudit.noLogs')}
                   </td>
                 </tr>
               ) : (
                 filteredLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-4 text-slate-500 tabular-nums whitespace-nowrap">
-                      {formatGermanDate(log.createdAt)}
+                      {formatDate(log.createdAt)}
                     </td>
                     <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
                       {log.actorEmail}

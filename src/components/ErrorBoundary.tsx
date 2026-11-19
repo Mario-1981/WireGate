@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { translateStatic } from '../lib/i18n';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -18,7 +19,7 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error?.message || 'Ein unerwarteter Fehler ist aufgetreten.',
+      message: error?.message || translateStatic('errors.unexpected'),
     };
   }
 
@@ -40,7 +41,7 @@ export class ErrorBoundary extends React.Component<
             <div className="flex items-center gap-3 text-red-700 mb-4">
               <AlertTriangle className="w-6 h-6 shrink-0" />
               <h1 className="text-lg font-semibold text-slate-900">
-                Anwendungsfehler aufgetreten
+                {translateStatic('errors.appErrorTitle')}
               </h1>
             </div>
             <p className="text-sm text-slate-600 mb-6 break-words font-mono bg-slate-50 border border-slate-200 rounded-lg p-3">
@@ -52,7 +53,7 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              Seite neu laden
+              {translateStatic('errors.reloadPage')}
             </button>
           </div>
         </div>
