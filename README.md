@@ -1,198 +1,158 @@
 # WireGate
 
-**WireGate** ist ein modernes, zu **100 % Open-Source und vollständig selbst gehostetes** WireGuard-Webinterface (ähnlich *wg-easy*, ohne Clouddienste oder Telemetrie) mit integrierter **Benutzer- und Gruppenverwaltung (RBAC)**, **lokalem Login & selbst gehostetem OpenID Connect (OIDC)**, **Dual-Stack IPv6 ULA (`fd...`) + NAT66**, **bidirektionaler YAML-Konfiguration inklusive Notfall-Recovery** sowie einem **All-in-One-Docker-Container**.
+> **100% Open-Source, Self-Hosted WireGuard VPN Control Plane** — Web UI, WireGuard runtime, user self-service, OIDC Single Sign-On, IPv6 ULA & NAT66 subnet delegation, and console YAML recovery in a single Docker container. Zero cloud services. Zero telemetry.
+
+[![Self-Hosted](https://img.shields.io/badge/Self--Hosted-100%25%20Open%20Source-10b981?style=flat-square)](#what-wiregate-does)
+[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ed?style=flat-square)](#quick-start-with-docker)
+[![WireGuard](https://img.shields.io/badge/WireGuard-IPv4%20%2B%20IPv6%20NAT66-88171a?style=flat-square)](#ipv6-ula-subnets-6456--nat66)
+[![Auth](https://img.shields.io/badge/Auth-Local%20%2B%20OIDC%20SSO-0f172a?style=flat-square)](#authentication-local--openid-connect)
+[![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20DE%20%2B%20Custom%20JSON-6366f1?style=flat-square)](#languages--custom-json-translations)
 
 ---
 
-## Inhaltsverzeichnis
+## What WireGate Does
 
-1. [Funktionen im Überblick](#funktionen-im-%C3%BCberblick)
-2. [Schnellstart mit Docker (Empfohlen)](#schnellstart-mit-docker-empfohlen)
-3. [Ersteinrichtung (Einrichtungsassistent beim ersten Start)](#ersteinrichtung-einrichtungsassistent-beim-ersten-start)
-4. [Lokale Entwicklung (ohne Docker)](#lokale-entwicklung-ohne-docker)
-5. [Benutzerverwaltung, Gruppen & Verbindungslimits](#benutzerverwaltung-gruppen--verbindungslimits)
-6. [Authentifizierung: Lokal & OpenID Connect (OIDC)](#authentifizierung-lokal--openid-connect-oidc)
-7. [IPv6 ULA (`fd...`), Subnetze & NAT66](#ipv6-ula-fd-subnetze--nat66)
-8. [Mehrsprachigkeit (Deutsch / Englisch & eigene JSON-Sprachdateien)](#mehrsprachigkeit-deutsch--englisch--eigene-json-sprachdateien)
-9. [YAML-Konfiguration & Notfall-Recovery über Linux-Konsole](#yaml-konfiguration--notfall-recovery-%C3%BCber-linux-konsole)
-10. [Umgebungsvariablen](#umgebungsvariablen)
-11. [Wichtige API-Endpunkte](#wichtige-api-endpunkte)
-12. [Projektstruktur](#projektstruktur)
+WireGate replaces manual `wg0.conf` editing with a clean web dashboard that both **administrators** and **end users** can use:
 
----
+```text
+┌──────────────────────────────┐        ┌───────────────────────────────────────────┐
+│   Admins & Team Members      │        │        WireGate All-in-One Container      │
+│  Browser (HTTPS / :3000)     │───────▶│  • React Web UI (EN/DE + Custom JSON)     │
+│                              │        │  • Local Auth (scrypt) + OIDC SSO (PKCE)  │
+│  • Scan QR code or download  │        │  • RBAC (Admin / User quotas)             │
+│    client .conf files        │        │  • Bidirectional data/wiregate.yaml       │
+└──────────────────────────────┘        └─────────────────────┬─────────────────────┘
+                                                              │ live wg syncconf
+┌──────────────────────────────┐        ┌─────────────────────▼─────────────────────┐
+│   VPN Devices & Routers      │        │     WireGuard Interface (wg0 :51820/udp)  │
+│  Laptops, Phones, Site LANs  │═══════▶│  • IPv4 Tunnel: 10.8.0.0/24 (NAT44)       │
+│                              │  UDP   │  • IPv6 ULA:    fd00:8::/64 (NAT66)       │
+│  • Optional /64–/56 routed   │        │  • Delegated:   fd00:8:1::/48 (/64 → /56) │
+│    IPv6 subnets per peer     │        └───────────────────────────────────────────┘
+└──────────────────────────────┘
+```
 
-## Funktionen im Überblick
+### At a Glance
 
-- **WireGuard-Client-Verwaltung**: Erstellung, Aktivierung/Deaktivierung, Schlüsselrotation, Pre-Shared Keys (PSK), `.conf`-Download und QR-Code-Anzeige für mobile Endgeräte.
-- **Rollenbasierte Zugriffskontrolle (RBAC)**:
-  - **`admin`-Gruppe**: Vollzugriff auf Server-Einstellungen (`wg0.conf`), alle Clients, Benutzerverwaltung, Quotas, IPv6-Subnetz-Delegation, Auth/SSO-Konfiguration, YAML-Reload und Audit-Logs.
-  - **`user`-Gruppe**: Self-Service für eigene WireGuard-Verbindungen bis zum vom Admin definierten Limit (Standard: **4 Verbindungen**).
-- **Hybride Authentifizierung (100 % selbst gehostet, keine Clouddienste)**:
-  - **Lokale Benutzerverwaltung** (standardmäßig aktiviert, Passwörter mit Node.js `crypto.scrypt` + zufälligem Salt gehasht).
-  - **Standard-OIDC-SSO (OpenID Connect)** mit automatischer Discovery (`.well-known/openid-configuration`), **PKCE (`S256`)**, CSRF-State, serverseitiger **JWKS-Signaturprüfung** (`RS256/384/512`, `ES256/384/512`, `EdDSA`) und UserInfo-Fallback – direkt nutzbar mit Open-Source-Identity-Providern wie **Keycloak, Authentik, Authelia, Zitadel, Pocket ID** oder **Dex**. Beide Login-Methoden lassen sich unabhängig konfigurieren und einzeln abschalten (Schutz vor gleichzeitiger Deaktivierung).
-- **Voller IPv6-Support (`fd...` ULA) & NAT66**:
-  - Jeder Client erhält standardmäßig automatisch eine IPv4- (`10.8.0.x`) und eine IPv6-ULA-Adresse (`fd00:8::x`).
-  - Administratoren können einzelnen Clients ganze geroutete IPv6-Subnetze von **`/64` bis `/56`** (z. B. aus `fd00:8:1::/48`) überschneidungsfrei automatisch oder manuell zuweisen.
-  - Automatische `PostUp`/`PostDown`-Regeln für NAT44 (`iptables`) und NAT66 (`ip6tables`) über das konfigurierte WAN-Interface.
-- **Bidirektionale YAML-Konfiguration (`wiregate.yaml`)**:
-  - Änderungen über die Weboberfläche werden sofort in `wiregate.yaml` geschrieben; manuelle Änderungen per Konsole (`nano`/`vim`) werden automatisch erkannt und übernommen.
-  - Eingebaute Notfall-Option (`recovery.resetAdminToDefault: true`), falls Admin-Passwort oder SSO-Konfiguration ausgesperrt wurden.
-- **All-in-One Docker-Container**: Enthält Web-UI, Express-Backend, `wireguard-tools` (`wg`, `wg-quick`), `iptables`/`ip6tables` und unterbrechungsfreien Peer-Sync (`wg syncconf`).
-- **Mehrsprachigkeit (i18n per JSON)**: Automatische Erkennung der Browsersprache (Deutsch & Englisch vorinstalliert), manuelle Umschaltung in den Einstellungen und in der Seitenleiste. Neue Sprachen können einfach durch Ablegen einer `<sprache>.json`-Datei ergänzt werden.
+| Area | What You Get |
+| :--- | :--- |
+| **Client Self-Service** | Users log in and create, toggle, rotate keys, download `.conf` files, or scan **QR codes** up to their personal connection quota (default: **4 devices**). |
+| **Admin Control & RBAC** | Admins manage all peers, user accounts, connection limits, global WireGuard server settings, live `wg0.conf` export, and an immutable **Audit Log**. |
+| **Dual-Stack IPv6 & NAT66** | Every peer gets an IPv4 + IPv6 ULA (`fd...`) address automatically. Admins can delegate whole **`/64` to `/56` IPv6 subnets** to routers/clients with auto-generated `iptables`/`ip6tables` NAT44 & NAT66 hooks. |
+| **Local Auth + Self-Hosted OIDC** | Local accounts (`crypto.scrypt`) and standard **OpenID Connect** (PKCE `S256` + JWKS verification) for **Keycloak, Authentik, Authelia, Zitadel, Pocket ID**, or Dex. Either method can be toggled independently. |
+| **First-Run Setup Wizard** | No hardcoded default credentials. On first launch, a guided setup wizard creates your admin account and basic WireGuard endpoint. |
+| **Console YAML & Recovery** | Settings sync bidirectionally with `data/wiregate.yaml`. Locked out? Flip one recovery flag in the YAML file via SSH to reopen setup or reset admin access. |
+| **Multi-Language (JSON)** | Automatic browser language detection (**English** & **German** built-in) plus manual switching in Settings. Add any language by dropping in a single `<lang>.json` file. |
 
 ---
 
-## Schnellstart mit Docker (Empfohlen)
+## Quick Start with Docker
 
-### Voraussetzungen auf dem Linux-Host
-- Docker & Docker Compose (`docker compose`)
-- Kernel-Unterstützung für WireGuard (ab Linux-Kernel 5.6 standardmäßig enthalten)
-- Offene Ports auf der Firewall/Router:
-  - **`3000/tcp`** – Webinterface & API (in Produktion idealerweise hinter einem HTTPS-Reverse-Proxy wie Caddy/Nginx/Traefik betreiben)
-  - **`51820/udp`** – WireGuard VPN-Tunnel
+> **Requirements:** Linux host with Docker (`docker compose`), WireGuard kernel support (included in Linux 5.6+), and ports **`3000/tcp`** (Web UI) + **`51820/udp`** (WireGuard VPN) open.
 
-### Option A: Fertiges Image von GitHub (GHCR, **ohne lokalen Build**)
+### Option 1: Run the Prebuilt Image (No Local Build)
 
-Sobald dieses Repository nach GitHub gepusht wird, baut die enthaltene GitHub Action (`.github/workflows/docker-publish.yml`) automatisch Multi-Arch-Images (`linux/amd64` und `linux/arm64`) und veröffentlicht sie unter `ghcr.io/<dein-github-user>/<dein-repo>:latest`.
+The included GitHub Actions workflow builds multi-arch images (`linux/amd64` and `linux/arm64`) to GitHub Container Registry (GHCR).
 
-1. In `docker-compose.ghcr.yml` den Platzhalter `ghcr.io/dein-github-user/dein-repo:latest` durch dein Repository ersetzen.
-2. Falls das GitHub-Package privat ist, unter GitHub → **Packages** auf *Public* stellen (oder einmalig per `docker login ghcr.io` anmelden).
-3. Auf dem Server direkt starten (ohne Build):
+1. Edit `docker-compose.ghcr.yml` and replace `ghcr.io/dein-github-user/dein-repo:latest` with your repository image.
+2. Pull and start:
 
 ```bash
 docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-### Option B: Lokal aus dem Quellcode bauen (`docker-compose.yml`)
+### Option 2: Build & Run Directly via Docker Compose
 
 ```bash
-git clone <DEIN-REPO-URL>
-cd <REPO-ORDNER>
-
+git clone <YOUR-REPO-URL>
+cd <REPO-DIR>
 docker compose up -d --build
 ```
 
-Prüfen, ob Container und WireGuard-Interface laufen:
+### Verify & Complete First-Run Setup
 
 ```bash
+# Check container logs & active WireGuard interface
 docker compose logs -f wiregate
 docker exec -it wiregate wg show
 ```
 
-### Persistente Pfade (`docker-compose.yml`)
+1. Open **`http://<YOUR-SERVER-IP>:3000`** in your browser *(in production, place behind a TLS reverse proxy such as Caddy, Nginx, or Traefik)*.
+2. The **Setup Wizard** appears automatically — choose your **admin username**, **password**, and public **WireGuard endpoint** (e.g., `vpn.example.com`).
+3. Click **Complete Setup & Sign In**. You are logged straight into the dashboard and ready to create your first VPN peer.
 
-| Host-Pfad | Container-Pfad | Beschreibung |
+### Persistent Volumes
+
+| Host Path | Container Path | Purpose |
 | :--- | :--- | :--- |
-| `./data` | `/app/data` | Datenbank (`wiregate.json`) und Konsolen-YAML (`wiregate.yaml`) |
-| `./wireguard` | `/etc/wireguard` | Gerenderte Live-Serverkonfiguration (z. B. `/etc/wireguard/wg0.conf`, Dateirechte `0600`) |
-| `/lib/modules` | `/lib/modules:ro` | Kernel-Module (falls WireGuard nachgeladen werden muss) |
-
-### Docker-Systemvoraussetzungen in `docker-compose.yml`
-Für WireGuard und IPv6/NAT66 benötigt der Container folgende bereits vorkonfigurierte Rechte:
-- `cap_add`: `NET_ADMIN`, `SYS_MODULE`
-- `sysctls`:
-  - `net.ipv4.ip_forward=1`
-  - `net.ipv4.conf.all.src_valid_mark=1`
-  - `net.ipv6.conf.all.disable_ipv6=0`
-  - `net.ipv6.conf.all.forwarding=1`
-  - `net.ipv6.conf.default.forwarding=1`
-- Dual-Stack-Docker-Netzwerk (`enable_ipv6: true`, IPv4 + IPv6 ULA-Subnetz `fd00:28::/64`).
+| `./data` | `/app/data` | Database (`wiregate.json`), YAML config (`wiregate.yaml`), and optional custom `locales/*.json` |
+| `./wireguard` | `/etc/wireguard` | Live rendered WireGuard server config (`wg0.conf`, permissions `0600`) |
+| `/lib/modules` | `/lib/modules:ro` | Host kernel modules (read-only) |
 
 ---
 
-## Ersteinrichtung (Einrichtungsassistent beim ersten Start)
+## Build & Run From Source (Without Docker)
 
-Beim allerersten Start existiert **kein festes Standardpasswort**. Stattdessen öffnet sich unter `http://<SERVER-IP>:3000` automatisch der **Einrichtungsassistent**:
+> **Requirements:** Node.js **22+** and `npm`.
 
-1. **Admin-Benutzername** (z. B. `admin` oder individueller Name) und **Admin-Passwort** festlegen.
-2. Optional **Anzeigename**, **E-Mail-Adresse** sowie den öffentlichen **WireGuard-Endpoint** (z. B. `vpn.deine-domain.de`) und UDP-Port prüfen/anpassen.
-3. Nach dem Speichern wird das Administrator-Konto angelegt (`POST /api/auth/setup`) und du bist direkt im Dashboard angemeldet. Der Assistent wird danach automatisch deaktiviert.
-
----
-
-## Lokale Entwicklung (ohne Docker)
-
-Voraussetzung: Node.js 22+ (`npm`).
+### 1. Clone & Install Dependencies
 
 ```bash
+git clone <YOUR-REPO-URL>
+cd <REPO-DIR>
 npm install
 cp .env.example .env
+```
+
+### 2. Development Mode (Hot Frontend + Local API)
+
+```bash
 npm run dev
 ```
 
-Im Entwicklungsmodus läuft der Server standardmäßig ohne Kernel-Eingriff (`WG_RUNTIME_ENABLED` ist nicht auf `true`), verwaltet aber vollständig UI, Auth, IP-Pool, YAML-Sync und Config-Generierung unter `http://localhost:3000`.
+Open **`http://localhost:3000`**. By default in local development, `WG_RUNTIME_ENABLED` is `false`, so you can safely test the full UI, auth, IP pools, QR generation, and YAML sync without touching your host network interfaces.
 
-### Build & Typprüfung
+### 3. Production Build & Start
 
 ```bash
-npm run lint     # TypeScript-Prüfung (tsc --noEmit)
-npm run build    # Frontend-Build (Vite) + Backend-Bundle (dist/server.js)
-npm start        # Produktivstart (NODE_ENV=production node dist/server.js)
+npm run lint     # TypeScript type-check (tsc --noEmit)
+npm run build    # Builds React frontend (dist/) + Express server bundle (dist/server.js)
+npm start        # Starts production server on port 3000
 ```
 
----
-
-## Benutzerverwaltung, Gruppen & Verbindungslimits
-
-Unter **Benutzer & Limits** (nur für Administratoren sichtbar) verwaltet der Admin alle Konten:
-
-- **Gruppe `admin`**:
-  - Verwaltet WireGuard-Serverparameter (Port, Interface, Endpoint, MTU, DNS, WAN-Interface, IPv4/IPv6-CIDRs, `PostUp`/`PostDown`).
-  - Sieht und bearbeitet Clients **aller** Benutzer.
-  - Legt lokale Benutzer an, lädt SSO-Benutzer per E-Mail vorab ein, sperrt/entsperrt Konten oder setzt Passwörter zurück.
-- **Gruppe `user`**:
-  - Kann eigene WireGuard-Verbindungen erstellen, pausieren, löschen und herunterladen.
-  - Sieht ausschließlich eigene Verbindungen.
-- **Verbindungslimits**:
-  - Standardlimit für neue Benutzer: **4 Verbindungen** (`defaultConnectionLimit: 4`).
-  - Limits können pro Benutzer individuell angepasst oder über **„Auf alle User anwenden“** global neu ausgerollt werden.
+> **Note:** To manage a real Linux `wg0` interface when running directly on bare metal, install `wireguard-tools` and `iptables`, set `WG_RUNTIME_ENABLED=true` in `.env`, and run with `NET_ADMIN` privileges.
 
 ---
 
-## Authentifizierung: Lokal & OpenID Connect (OIDC)
+## Key Configuration Guides
 
-Unter **Auth & Audit** lassen sich Anmeldemethoden flexibel und vollständig lokal konfigurieren – ganz ohne externe Clouddienste:
+### IPv6 ULA, Subnets (`/64`–`/56`) & NAT66
 
-- **Lokale Benutzerverwaltung**:
-  - Ein-/ausschaltbar (`localAuthEnabled`).
-  - Optionale Selbstregistrierung (`localSelfRegisterEnabled`, standardmäßig aus).
-  - Konfigurierbare Mindestpasswortlänge (`localMinPasswordLength`, Standard `8`).
-- **OpenID Connect (OIDC / SSO)**:
-  - Ein-/ausschaltbar (`ssoEnabled`, standardmäßig aus – wird durch den Admin eingerichtet).
-  - **Kompatibel mit allen Open-Source-OIDC-Providern** wie **Keycloak, Authentik, Authelia, Zitadel, Pocket ID** oder **Dex**.
-  - **Sichere Standard-Implementierung**: Nutzt Authorization Code Flow mit **PKCE (`S256`)**, CSRF-State, optionalem Client-Secret (auch Public Clients möglich) und kryptografischer Verifizierung des ID-Tokens gegen den **JWKS-Endpunkt** des Providers sowie UserInfo-Fallback.
-  - **Callback / Redirect URI**: `https://<deine-domain>/auth/oidc/callback`
-  - **Domain-Filter & Auto-Provisioning**: Beschränkung auf erlaubte E-Mail-Domains (`ssoAllowedDomains`) sowie optionale automatische Benutzeranlage (`ssoAutoProvision`) oder Vorab-Einladungen mit fester Rolle/Limit.
+WireGate configures a dual-stack VPN using Unique Local Addresses (`fd...`) out of the box:
 
----
+- **Tunnel Prefix:** `fd00:8::/64` (server uses `fd00:8::1/64`, peers receive sequential addresses automatically).
+- **Delegation Pool:** `fd00:8:1::/48` — admins can allocate routed **`/64` up to `/56`** subnets to individual peers (e.g., a branch router or home lab) without overlaps.
+- **Automatic NAT44 & NAT66:** Enabling NAT66 automatically generates `PostUp` / `PostDown` rules using `iptables` and `ip6tables` masquerading over your configured WAN interface (e.g., `eth0`).
 
-## IPv6 ULA (`fd...`), Subnetze & NAT66
+### Authentication: Local & OpenID Connect
 
-WireGate konfiguriert standardmäßig ein Dual-Stack-VPN auf Basis von **Unique Local Addresses (ULA)**:
+Configure authentication under **Settings & Audit** (admin only):
 
-- **Tunnel-Subnetz**: `fd00:8::/64` (Server erhält `fd00:8::1/64`, Clients erhalten `fd00:8::<offset>`).
-- **Delegations-Pool für ganze Subnetze**: `fd00:8:1::/48`.
-- **Client-Subnetz-Delegation (`/56` bis `/64`)**:
-  - Administratoren können einem Client beim Erstellen oder Bearbeiten ganze geroutete IPv6-ULA-Subnetze von **`/64` bis hin zu `/56`** (z. B. `fd00:8:1:1::/64`, `fd00:8:1:10::/60` oder `fd00:8:1:100::/56`) automatisch überschneidungsfrei oder manuell zuweisen.
-  - Diese Subnetze werden automatisch in `[Peer] AllowedIPs` der Server-Config (`wg0.conf`) eingetragen.
-- **NAT66 auf IPv6-Internetadressen**:
-  - Ist `ipv6Nat66Enabled: true`, erzeugt WireGate in `PostUp` / `PostDown` automatisch `ip6tables`-Regeln, um sowohl das Tunnel-Subnetz (`fd00:8::/64`) als auch den Delegations-Pool (`fd00:8:1::/48`) per `MASQUERADE` auf das WAN-Interface (`wanInterface`, z. B. `eth0`) ins IPv6-Internet zu routen:
-    ```bash
-    ip6tables -A FORWARD -i %i -j ACCEPT; ip6tables -A FORWARD -o %i -j ACCEPT
-    ip6tables -t nat -A POSTROUTING -s fd00:8::/64 -o eth0 -j MASQUERADE
-    ip6tables -t nat -A POSTROUTING -s fd00:8:1::/48 -o eth0 -j MASQUERADE
+- **Local Accounts:** Enabled by default. Supports optional self-registration and configurable minimum password length.
+- **OpenID Connect (OIDC):** Compatible with **Keycloak, Authentik, Authelia, Zitadel, Pocket ID**, and any standard OIDC provider.
+  - Uses Authorization Code Flow with **PKCE (`S256`)**, CSRF `state`, and server-side **JWKS signature verification**.
+  - Set your provider's Redirect / Callback URI to:
+    ```text
+    https://<your-domain>/auth/oidc/callback
     ```
+  - Supports email domain allowlists (`ssoAllowedDomains`), auto-provisioning, and pre-authorized user invites with custom roles/quotas.
 
----
+### Languages & Custom JSON Translations
 
-## Mehrsprachigkeit (Deutsch / Englisch & eigene JSON-Sprachdateien)
+WireGate automatically matches your browser's preferred language (**English** and **German** included) and lets you switch manually at any time in the sidebar, login/setup screens, or **Settings & Audit → Language & Locale Files (JSON)**.
 
-WireGate wählt standardmäßig automatisch die passende Sprache anhand der **Browser-Einstellungen** (`navigator.languages`). Über die Seitenleiste, den Login-/Setup-Bildschirm oder unter **Einstellungen & Audit → Sprache & Sprachdateien (JSON)** lässt sich jederzeit manuell auf eine bestimmte Sprache oder zurück auf **Automatisch** umstellen.
-
-### Neue Sprache hinzufügen (nur eine JSON-Datei nötig)
-
-Jede Sprache liegt in einer eigenen JSON-Datei mit einem `_meta`-Block:
+To add a new language, create a single JSON file with a `_meta` header (you can download `en.json` or `de.json` directly from Settings as a template):
 
 ```json
 {
@@ -202,132 +162,63 @@ Jede Sprache liegt in einer eigenen JSON-Datei mit einem `_meta`-Block:
     "nativeName": "Français",
     "dateLocale": "fr-FR"
   },
-  "app": { "...": "..." }
+  "app": {
+    "name": "WireGate"
+  }
 }
 ```
 
-Es gibt zwei Möglichkeiten, eine neue Sprache einzubinden:
+- **At runtime (Docker, no rebuild required):** Place the file in `./data/locales/<lang>.json` (inside Docker: `/app/data/locales/<lang>.json`) and click **Reload Language Files** in Settings.
+- **In source code (at build time):** Place the file in `src/locales/<lang>.json` — Vite discovers it automatically.
 
-1. **Ohne Neubau / im Docker-Container (Laufzeit)**: Lege z. B. `./data/locales/fr.json` (im Container `/app/data/locales/fr.json`) ab und klicke in den Einstellungen auf **Sprachdateien neu laden** (oder lade die Seite neu). Als Vorlage lässt sich in den Einstellungen direkt `de.json` oder `en.json` herunterladen.
-2. **Im Quellcode (Build-Zeit)**: Lege `<code >.json` unter `src/locales/` ab – Vite erkennt neue JSON-Dateien dort automatisch ohne Code-Änderungen.
+### Console YAML Config & Emergency Recovery
 
----
+All server and auth settings live in `./data/wiregate.yaml` and sync automatically in both directions.
 
-## YAML-Konfiguration & Notfall-Recovery über Linux-Konsole
-
-Die komplette Auth- und Server-Konfiguration liegt unter `./data/wiregate.yaml` (im Container `/app/data/wiregate.yaml`) und wird bei jeder Änderung in beiden Richtungen synchronisiert.
-
-### Beispiel (`data/wiregate.yaml`)
+**Locked out of the web UI?** Edit `./data/wiregate.yaml` on your server:
 
 ```yaml
 recovery:
-  resetToSetup: false
-  resetAdminToDefault: false
-auth:
-  localAuthEnabled: true
-  localSelfRegisterEnabled: false
-  localMinPasswordLength: 8
-  ssoEnabled: false
-  oidcEnabled: true
-  ssoProviderName: OpenID Connect (OIDC)
-  ssoIssuerUrl: ""
-  ssoClientId: ""
-  ssoClientSecret: ""
-  ssoAllowedDomains: ""
-  ssoAutoProvision: true
-server:
-  interfaceName: wg0
-  endpoint: vpn.example.com
-  listenPort: 51820
-  ipv4Cidr: 10.8.0.0/24
-  ipv6Enabled: true
-  ipv6Cidr: fd00:8::/64
-  ipv6DelegationPrefix: fd00:8:1::/48
-  ipv6Nat66Enabled: true
-  wanInterface: eth0
-  dns: 1.1.1.1, 2606:4700:4700::1111
-  mtu: 1420
-  persistentKeepalive: 25
-  defaultAllowedIPs: 0.0.0.0/0, ::/0
-  defaultConnectionLimit: 4
+  resetToSetup: true          # Reopens the First-Run Setup Wizard (keeps existing clients)
+  # resetAdminToDefault: true # Alternative: restores emergency admin credentials
 ```
 
-### Ausgesperrt? Admin & lokalen Login per Konsole zurücksetzen
-
-Wenn du dich durch eine fehlerhafte SSO-Einstellung ausgesperrt oder das Admin-Passwort vergessen hast:
-
-1. Datei auf dem Host (oder im Container) öffnen:
-   ```bash
-   nano ./data/wiregate.yaml
-   ```
-2. Im Abschnitt `recovery:` entweder `resetToSetup: true` setzen (öffnet den Einrichtungsassistenten erneut, bestehende Clients bleiben erhalten) oder `resetAdminToDefault: true` (Notfall-Admin `admin` / `Admin!2026`):
-   ```yaml
-   recovery:
-     resetToSetup: true
-   ```
-3. Datei speichern und das Webinterface im Browser aufrufen/neu laden.
-
-**Was passiert automatisch?**
-- Bei `resetToSetup: true` werden Admin-Rollen zurückgesetzt, `auth.localAuthEnabled` aktiviert und der Einrichtungsassistent erscheint wieder im Browser, sodass du einen neuen Admin-Benutzernamen samt Passwort vergeben kannst.
-- Das Flag wird anschließend automatisch wieder auf `false` zurückgesetzt und ein Audit-Log-Eintrag erstellt.
+Save the file and reload the browser. WireGate applies the recovery action automatically and resets the flag back to `false`.
 
 ---
 
-## Umgebungsvariablen
+## Environment Variables
 
-| Variable | Standardwert (Docker / Lokal) | Beschreibung |
+| Variable | Default (Docker / Local) | Description |
 | :--- | :--- | :--- |
-| `PORT` | `3000` | HTTP-Port für Web-UI und REST-API |
-| `NODE_ENV` | `production` (Docker) | `production` liefert `dist/` aus; `development` nutzt Vite-Middleware |
-| `SESSION_SECRET` | automatisch generiert | HMAC-SHA256-Secret für Session-Tokens (`wg_session`) |
-| `WIREGATE_DATA_DIR` | `/app/data` (Docker) / `./data` | Verzeichnis für `wiregate.json` und `wiregate.yaml` |
-| `WIREGATE_CONFIG_YAML` | `/app/data/wiregate.yaml` | Direkter Pfad zur YAML-Konfigurationsdatei |
-| `WG_RUNTIME_ENABLED` | `true` (Docker) / `false` (Lokal) | Aktiviert das Schreiben von `<interface>.conf` sowie `wg-quick` / `wg syncconf` |
-| `WG_CONFIG_DIR` | `/etc/wireguard` | Zielverzeichnis für WireGuard-Serverkonfigurationen |
+| `PORT` | `3000` | HTTP port for Web UI and REST API |
+| `NODE_ENV` | `production` (Docker) | `production` serves built `dist/`; `development` mounts Vite middleware |
+| `SESSION_SECRET` | auto-generated | HMAC-SHA256 secret used to sign session cookies (`wg_session`) |
+| `WIREGATE_DATA_DIR` | `/app/data` / `./data` | Directory for `wiregate.json`, `wiregate.yaml`, and custom `locales/` |
+| `WIREGATE_CONFIG_YAML` | `<DATA_DIR>/wiregate.yaml` | Custom path to the YAML configuration file |
+| `WG_RUNTIME_ENABLED` | `true` (Docker) / `false` (Local) | Writes `<iface>.conf` and syncs WireGuard via `wg-quick` / `wg syncconf` |
+| `WG_CONFIG_DIR` | `/etc/wireguard` | Target directory for rendered WireGuard configs |
 
 ---
 
-## Wichtige API-Endpunkte
-
-| Methode & Pfad | Zugriff | Funktion |
-| :--- | :--- | :--- |
-| `GET /api/health` | Öffentlich | Healthcheck (`{ status: "ok", service: "wiregate-control-plane" }`) |
-| `GET /api/locales` | Öffentlich | Liefert eigene JSON-Sprachdateien aus `${WIREGATE_DATA_DIR}/locales/` |
-| `GET /api/auth/config` | Öffentlich | Aktive Login-Optionen (`localAuthEnabled`, `ssoEnabled`, etc.) |
-| `POST /api/auth/local/login` | Öffentlich | Lokale Anmeldung mit Benutzername oder E-Mail |
-| `POST /api/oidc/auth-url` | Öffentlich | Erzeugt OIDC-Authorization-URL inkl. PKCE (`S256`) & State |
-| `POST /api/auth/sso/oidc/exchange` | Öffentlich | Tauscht OIDC-Code serverseitig gegen Session (inkl. JWKS-Prüfung) |
-| `GET /api/clients` | Authentifiziert | Eigene Clients (oder `?scope=all` für Admins) |
-| `POST /api/clients` | Authentifiziert | Neuen Client erstellen (inkl. IPv6 ULA & optional `/56`–`/64`-Subnetz) |
-| `PATCH /api/clients/:id` | Eigentümer / Admin | Client umschalten, Keys rotieren, Subnetze/DNS/AllowedIPs ändern |
-| `GET /api/admin/users` | Admin | Benutzerliste & offene SSO-Einladungen |
-| `GET / PUT /api/admin/server` | Admin | WireGuard-Servereinstellungen, IPv6/NAT66 & Secrets |
-| `PUT /api/admin/auth-config` | Admin | Lokale Auth- & SSO-Konfiguration speichern |
-| `GET /api/admin/config-yaml` | Admin | Aktuelle `wiregate.yaml` abrufen |
-| `POST /api/admin/config-yaml/reload` | Admin | `wiregate.yaml` sofort neu einlesen und WireGuard synchronisieren |
-| `GET /api/admin/wireguard-status` | Admin | Live-Status von `wg show <iface> dump` (Handshakes & Traffic) |
-| `GET /api/admin/audit-logs` | Admin | Sicherheits- und Änderungsprotokoll |
-
----
-
-## Projektstruktur
+## Project Structure
 
 ```text
 ├── .github/workflows/
-│   └── docker-publish.yml     # Automatischer Multi-Arch Build & Push nach ghcr.io
-├── Dockerfile                 # Multi-Stage Docker-Build (Node 22 + wireguard-tools + iptables)
-├── docker-compose.yml         # Dual-Stack-Setup inkl. lokalem Build
-├── docker-compose.ghcr.yml    # Dual-Stack-Setup ohne Build (fertiges GHCR-Image)
-├── docker-entrypoint.sh       # Container-Startskript (Forwarding & /dev/net/tun)
-├── server.ts                  # Express-API, Auth, RBAC, OIDC & Vite/Static-Server
+│   └── docker-publish.yml     # Multi-arch (amd64/arm64) GHCR build pipeline
+├── Dockerfile                 # Multi-stage build (Node 22 + wireguard-tools + iptables)
+├── docker-compose.yml         # Local-build dual-stack Compose setup
+├── docker-compose.ghcr.yml    # Zero-build Compose setup using GHCR image
+├── docker-entrypoint.sh       # Container bootstrap (IP forwarding & /dev/net/tun)
+├── server.ts                  # Express API, auth, RBAC, OIDC, & /api/locales loader
 ├── server/
-│   ├── store.ts               # Persistenz (wiregate.json), YAML-Sync, IPv4/IPv6-Pool & NAT66
-│   └── wgRuntime.ts           # WireGuard-Runtime (wg0.conf, wg-quick, wg syncconf, wg show)
+│   ├── store.ts               # JSON persistence, YAML sync, IPv4/IPv6 pool & NAT66
+│   └── wgRuntime.ts           # Live WireGuard runtime (wg-quick, wg syncconf, wg show)
 ├── src/
-│   ├── App.tsx                # Hauptanwendung & Navigation
-│   ├── lib/i18n.tsx           # Autom. Spracherkennung & JSON-Locale-Loader
-│   ├── locales/               # Eingebaute Sprachdateien (de.json, en.json, ...)
-│   └── components/            # Login, Setup, Clients, Benutzer, Server-Einstellungen, Auth & Audit
-├── data/                      # Persistente Daten, wiregate.yaml & optionale data/locales/*.json
-└── wireguard/                 # Gemountetes /etc/wireguard für Docker
+│   ├── App.tsx                # Main application shell & navigation
+│   ├── lib/i18n.tsx           # Auto language detection & JSON locale loader
+│   ├── locales/               # Built-in JSON language packs (en.json, de.json)
+│   └── components/            # Setup wizard, Login, Clients, Users, Server, Settings & Audit
+├── data/                      # Persistent runtime data, wiregate.yaml & custom locales/
+└── wireguard/                 # Mounted /etc/wireguard directory for Docker
 ```
