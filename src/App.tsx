@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  ArrowLeftRight,
+  Code2,
   KeyRound,
   Lock,
   LogOut,
@@ -12,17 +15,25 @@ import {
   X,
 } from 'lucide-react';
 import {
+  acceptTerms,
   adminApplyDefaultLimit,
+  adminCreateGroup,
   adminCreateInvite,
   adminCreateLocalUser,
+  adminDeleteGroup,
   adminDeleteInvite,
   adminDeleteUser,
   adminFetchAuditLogs,
   adminFetchConfigYaml,
+  adminFetchDatabase,
+  adminFetchGroups,
   adminFetchServer,
   adminFetchUsers,
   adminReloadConfigYaml,
+  adminRequireTermsReacceptance,
   adminUpdateAuthConfig,
+  adminUpdateGroup,
+  adminUpdateLegal,
   adminUpdateServer,
   adminUpdateUser,
   changeOwnPassword,
@@ -52,17 +63,26 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { UsersView } from './components/UsersView';
 import { ServerSettingsView } from './components/ServerSettingsView';
 import { SsoAuditView } from './components/SsoAuditView';
+import { StatusView } from './components/StatusView';
+import { FirewallView } from './components/FirewallView';
+import { ApiView } from './components/ApiView';
+import { ImprintFooter } from './components/ImprintFooter';
+import { TermsConsentScreen } from './components/TermsConsentScreen';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { useI18n } from './lib/i18n';
-import type {
-  ActiveView,
-  AuditLog,
-  AuthPublicConfig,
-  ServerSecrets,
-  ServerSettings,
-  UserInvite,
-  UserProfile,
-  WireGuardClient,
+import {
+  hasPermission,
+  type ActiveView,
+  type AuditLog,
+  type AuthPublicConfig,
+  type DatabaseStatusInfo,
+  type ServerSecrets,
+  type ServerSettings,
+  type UserGroup,
+  type UserInvite,
+  type UserProfile,
+  type WireGuardClient,
 } from './types/wireguard';
 
 const FALLBACK_SERVER: ServerSettings = {
@@ -71,9 +91,12 @@ const FALLBACK_SERVER: ServerSettings = {
   listenPort: 51820,
   serverPublicKey: '',
   ipv4Cidr: '10.8.0.0/24',
+  ipv4DelegationPrefix: '10.100.0.0/16',
+  ipv4DelegationMaxSizePrefix: 24,
   ipv6Cidr: 'fd00:8::/64',
   ipv6Enabled: true,
   ipv6DelegationPrefix: 'fd00:8:1::/48',
+  ipv6DelegationMaxSizePrefix: 64,
   ipv6Nat66Enabled: true,
   wanInterface: 'eth0',
   dns: '1.1.1.1, 2606:4700:4700::1111',
@@ -96,6 +119,17 @@ const FALLBACK_AUTH_CONFIG: AuthPublicConfig = {
   localAuthEnabled: true,
   localSelfRegisterEnabled: false,
   localMinPasswordLength: 8,
+  imprintMode: 'none',
+  imprintUrl: '',
+  imprintText: '',
+  privacyMode: 'none',
+  privacyUrl: '',
+  privacyText: '',
+  termsMode: 'none',
+  termsUrl: '',
+  termsText: '',
+  termsVersion: 1,
+  termsUpdatedAt: null,
   needsSetup: false,
   showDefaultHint: false,
   updatedBy: 'system',
@@ -120,8 +154,10 @@ export default function App() {
   const [allClients, setAllClients] = useState<WireGuardClient[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [invites, setInvites] = useState<UserInvite[]>([]);
+  const [groups, setGroups] = useState<UserGroup[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [configYaml, setConfigYaml] = useState<{ path: string; yaml: string } | null>(null);
+  const [databaseStatus, setDatabaseStatus] = useState<DatabaseStatusInfo | null>(null);
   const [clientsLoading, setClientsLoading] = useState(false);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -129,40 +165,78 @@ export default function App() {
   const [qrClient, setQrClient] = useState<WireGuardClient | null>(null);
   const [editClient, setEditClient] = useState<WireGuardClient | null>(null);
 
-  const loadWorkspaceData = useCallback(async (user: UserProfile) => {
+  const loadWorkspaceData = useCallback(async (_user?: UserProfile) => {
     setClientsLoading(true);
     try {
-      const [mine, sessionRes] = await Promise.all([
-        fetchClients('mine'),
-        fetchSession(),
-      ]);
-      setMyClients(mine);
-      setCurrentUser(sessionRes.user);
+      const sessionRes = await fetchSession();
+      const freshUser = sessionRes.user;
+      setCurrentUser(freshUser);
       setServerSettings(sessionRes.serverSettings);
 
-      if (sessionRes.user.role === 'admin') {
-        const [allCl, userData, serverData, logs, yamlState] = await Promise.all([
-          fetchClients('all'),
-          adminFetchUsers(),
-          adminFetchServer(),
-          adminFetchAuditLogs(),
-          adminFetchConfigYaml(),
-        ]);
-        setAllClients(allCl);
-        setAllUsers(userData.users);
-        setInvites(userData.invites);
-        setServerSettings(serverData.serverSettings);
-        setServerSecrets(serverData.serverSecrets);
-        setAuditLogs(logs);
-        setConfigYaml(yamlState);
-      } else {
+      if (freshUser.requiresTermsAcceptance) {
+        setMyClients([]);
         setAllClients([]);
         setAllUsers([]);
         setInvites([]);
+        setGroups([]);
         setAuditLogs([]);
         setConfigYaml(null);
+        setDatabaseStatus(null);
+        setServerSecrets(null);
+        return;
+      }
+
+      const mine = await fetchClients('mine');
+      setMyClients(mine);
+
+      const needAllClients =
+        hasPermission(freshUser, 'clients.manage_all') ||
+        hasPermission(freshUser, 'status.view') ||
+        hasPermission(freshUser, 'firewall.manage') ||
+        hasPermission(freshUser, 'server.manage');
+      const needUsers =
+        hasPermission(freshUser, 'users.manage') ||
+        hasPermission(freshUser, 'groups.manage') ||
+        hasPermission(freshUser, 'clients.manage_all') ||
+        hasPermission(freshUser, 'firewall.manage') ||
+        hasPermission(freshUser, 'server.manage');
+      const needGroups =
+        hasPermission(freshUser, 'users.manage') ||
+        hasPermission(freshUser, 'groups.manage') ||
+        hasPermission(freshUser, 'firewall.manage');
+      const needServer = hasPermission(freshUser, 'server.manage');
+      const needSettings = hasPermission(freshUser, 'settings.manage');
+
+      const [allCl, userData, groupData, serverData, logs, yamlState, dbStatus] = await Promise.all([
+        needAllClients ? fetchClients('all') : Promise.resolve<WireGuardClient[]>([]),
+        needUsers
+          ? adminFetchUsers()
+          : Promise.resolve<{ users: UserProfile[]; invites: UserInvite[] }>({
+              users: [],
+              invites: [],
+            }),
+        needGroups
+          ? adminFetchGroups()
+          : Promise.resolve<UserGroup[]>([]),
+        needServer ? adminFetchServer() : Promise.resolve(null),
+        needSettings ? adminFetchAuditLogs() : Promise.resolve<AuditLog[]>([]),
+        needSettings ? adminFetchConfigYaml() : Promise.resolve(null),
+        needSettings ? adminFetchDatabase().catch(() => null) : Promise.resolve(null),
+      ]);
+
+      setAllClients(allCl);
+      setAllUsers(userData.users);
+      setInvites(userData.invites);
+      setGroups(groupData);
+      if (serverData) {
+        setServerSettings(serverData.serverSettings);
+        setServerSecrets(serverData.serverSecrets);
+      } else {
         setServerSecrets(null);
       }
+      setAuditLogs(logs);
+      setConfigYaml(yamlState);
+      setDatabaseStatus(dbStatus);
     } finally {
       setClientsLoading(false);
     }
@@ -176,7 +250,9 @@ export default function App() {
         const res = await exchangeOidcCode(code, state);
         setCurrentUser(res.user);
         setServerSettings(res.serverSettings);
-        await loadWorkspaceData(res.user);
+        if (!res.user.requiresTermsAcceptance) {
+          await loadWorkspaceData(res.user);
+        }
       } catch (err) {
         setAuthError(
           err instanceof Error
@@ -230,7 +306,9 @@ export default function App() {
           if (active) {
             setCurrentUser(session.user);
             setServerSettings(session.serverSettings);
-            await loadWorkspaceData(session.user);
+            if (!session.user.requiresTermsAcceptance) {
+              await loadWorkspaceData(session.user);
+            }
           }
         } catch {
           setStoredToken(null);
@@ -273,11 +351,67 @@ export default function App() {
     return () => window.removeEventListener('message', handleMessage);
   }, [completeOidcLogin, t]);
 
+  // Immediately refresh authConfig & session if backend reports updated AGB require re-acceptance
   useEffect(() => {
-    if (currentUser && currentUser.role !== 'admin' && activeView !== 'my-clients') {
+    const onTermsRequired = () => {
+      void Promise.all([
+        fetchAuthConfig().catch(() => null),
+        fetchSession().catch(() => null),
+      ]).then(([cfg, session]) => {
+        if (cfg) setAuthConfig(cfg);
+        if (session) {
+          setCurrentUser(session.user);
+          setServerSettings(session.serverSettings);
+        }
+      });
+    };
+    window.addEventListener('wiregate:terms-required', onTermsRequired);
+    return () => window.removeEventListener('wiregate:terms-required', onTermsRequired);
+  }, []);
+
+  const canManageOwnClients =
+    hasPermission(currentUser, 'clients.manage_own') ||
+    hasPermission(currentUser, 'clients.manage_all');
+  const canManageAllClients = hasPermission(currentUser, 'clients.manage_all');
+  const canRequestSubnets =
+    canManageAllClients || hasPermission(currentUser, 'subnets.request_own');
+  const canViewStatus = hasPermission(currentUser, 'status.view');
+  const canManageFirewall = hasPermission(currentUser, 'firewall.manage');
+  const canManageUsers = hasPermission(currentUser, 'users.manage');
+  const canManageGroups = hasPermission(currentUser, 'groups.manage');
+  const canViewUsersSection = canManageUsers || canManageGroups;
+  const canManageServer = hasPermission(currentUser, 'server.manage');
+  const canControlServer = hasPermission(currentUser, 'server.control');
+  const canManageSettings = hasPermission(currentUser, 'settings.manage');
+  const canUseApi = hasPermission(currentUser, 'api.use');
+  const canAccessApiView = Boolean(currentUser) && (canUseApi || canManageSettings);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const allowedViews: Record<ActiveView, boolean> = {
+      'my-clients': true,
+      status: canViewStatus,
+      'all-clients': canManageAllClients,
+      firewall: canManageFirewall,
+      users: canViewUsersSection,
+      server: canManageServer,
+      api: canAccessApiView,
+      'sso-audit': canManageSettings,
+    };
+    if (!allowedViews[activeView]) {
       setActiveView('my-clients');
     }
-  }, [currentUser, activeView]);
+  }, [
+    activeView,
+    canAccessApiView,
+    canManageAllClients,
+    canManageFirewall,
+    canManageServer,
+    canManageSettings,
+    canViewStatus,
+    canViewUsersSection,
+    currentUser,
+  ]);
 
   const handleInitialSetup = async (payload: {
     username: string;
@@ -286,6 +420,10 @@ export default function App() {
     password: string;
     endpoint?: string;
     listenPort?: number;
+    wgConf?: string;
+    wgFilename?: string;
+    wanInterface?: string;
+    interfaceName?: string;
   }) => {
     setAuthError(null);
     const res = await completeInitialSetup(payload);
@@ -300,19 +438,24 @@ export default function App() {
     const res = await localLogin(identifier, password);
     setCurrentUser(res.user);
     setServerSettings(res.serverSettings);
-    await loadWorkspaceData(res.user);
+    if (!res.user.requiresTermsAcceptance) {
+      await loadWorkspaceData(res.user);
+    }
   };
 
   const handleLocalRegister = async (
     displayName: string,
     email: string,
-    password: string
+    password: string,
+    acceptedTerms?: boolean
   ) => {
     setAuthError(null);
-    const res = await localRegister(displayName, email, password);
+    const res = await localRegister(displayName, email, password, acceptedTerms);
     setCurrentUser(res.user);
     setServerSettings(res.serverSettings);
-    await loadWorkspaceData(res.user);
+    if (!res.user.requiresTermsAcceptance) {
+      await loadWorkspaceData(res.user);
+    }
   };
 
   const handleOidcLogin = async () => {
@@ -353,7 +496,7 @@ export default function App() {
     setCurrentUser(res.user);
     const cfg = await fetchAuthConfig().catch(() => authConfig);
     setAuthConfig(cfg);
-    if (res.user.role === 'admin') {
+    if (hasPermission(res.user, 'settings.manage')) {
       const logs = await adminFetchAuditLogs().catch(() => auditLogs);
       setAuditLogs(logs);
     }
@@ -366,6 +509,7 @@ export default function App() {
     setAllClients([]);
     setAllUsers([]);
     setInvites([]);
+    setGroups([]);
     setAuditLogs([]);
     setConfigYaml(null);
     setServerSecrets(null);
@@ -374,17 +518,20 @@ export default function App() {
     setAuthConfig(cfg);
   };
 
-  const isAdmin = currentUser?.role === 'admin';
   const myQuotaReached =
     Boolean(currentUser) &&
-    currentUser!.role !== 'admin' &&
+    !canManageAllClients &&
+    currentUser!.maxConnections !== null &&
     myClients.length >= currentUser!.maxConnections;
 
   const viewTitleMap: Record<ActiveView, string> = {
     'my-clients': t('nav.titleMyClients'),
+    status: t('nav.titleStatus'),
     'all-clients': t('nav.titleAllClients'),
+    firewall: t('nav.titleFirewall'),
     users: t('nav.titleUsers'),
     server: t('nav.titleServer'),
+    api: t('nav.titleApi'),
     'sso-audit': t('nav.titleSettingsAudit'),
   };
 
@@ -396,39 +543,73 @@ export default function App() {
         icon: <KeyRound className="w-4 h-4 shrink-0" />,
       },
     ];
-    if (isAdmin) {
-      items.push(
-        {
-          id: 'all-clients',
-          label: t('nav.allClients'),
-          icon: <Network className="w-4 h-4 shrink-0" />,
-        },
-        {
-          id: 'users',
-          label: t('nav.users'),
-          icon: <Users className="w-4 h-4 shrink-0" />,
-        },
-        {
-          id: 'server',
-          label: t('nav.server'),
-          icon: <Server className="w-4 h-4 shrink-0" />,
-        },
-        {
-          id: 'sso-audit',
-          label: t('nav.settingsAudit'),
-          icon: <Shield className="w-4 h-4 shrink-0" />,
-        }
-      );
+    if (canViewStatus) {
+      items.push({
+        id: 'status',
+        label: t('nav.status'),
+        icon: <Activity className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canManageAllClients) {
+      items.push({
+        id: 'all-clients',
+        label: t('nav.allClients'),
+        icon: <Network className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canManageFirewall) {
+      items.push({
+        id: 'firewall',
+        label: t('nav.firewall'),
+        icon: <ArrowLeftRight className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canViewUsersSection) {
+      items.push({
+        id: 'users',
+        label: t('nav.users'),
+        icon: <Users className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canManageServer) {
+      items.push({
+        id: 'server',
+        label: t('nav.server'),
+        icon: <Server className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canAccessApiView) {
+      items.push({
+        id: 'api',
+        label: t('nav.api'),
+        icon: <Code2 className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canManageSettings) {
+      items.push({
+        id: 'sso-audit',
+        label: t('nav.settingsAudit'),
+        icon: <Shield className="w-4 h-4 shrink-0" />,
+      });
     }
     return items;
-  }, [isAdmin, t]);
+  }, [
+    canAccessApiView,
+    canManageAllClients,
+    canManageFirewall,
+    canManageServer,
+    canManageSettings,
+    canViewStatus,
+    canViewUsersSection,
+    t,
+  ]);
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-xl px-8 py-6 text-center space-y-2">
-          <div className="font-display text-base font-semibold text-slate-900">{t('app.name')}</div>
-          <p className="text-sm text-slate-500">{t('app.checkingSession')}</p>
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-8 py-6 text-center space-y-2">
+          <div className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">{t('app.name')}</div>
+          <p className="text-sm text-slate-500 dark:text-slate-400">{t('app.checkingSession')}</p>
         </div>
       </div>
     );
@@ -458,45 +639,63 @@ export default function App() {
 
   if (currentUser.status === 'suspended') {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 space-y-4">
-          <h1 className="font-display text-lg font-semibold text-slate-900">
-            {t('app.accountSuspendedTitle')}
-          </h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            {t('app.accountSuspendedText', { email: currentUser.email })}
-          </p>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>{t('app.signOut')}</span>
-          </button>
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 space-y-4">
+            <h1 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {t('app.accountSuspendedTitle')}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              {t('app.accountSuspendedText', { email: currentUser.email })}
+            </p>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg hover:bg-slate-800 dark:hover:bg-white cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{t('app.signOut')}</span>
+            </button>
+          </div>
         </div>
+        <ImprintFooter authConfig={authConfig} variant="centered" />
       </div>
     );
   }
 
+  if (currentUser.requiresTermsAcceptance) {
+    return (
+      <TermsConsentScreen
+        user={currentUser}
+        authConfig={authConfig}
+        onAccept={async () => {
+          const res = await acceptTerms();
+          setCurrentUser(res.user);
+          await loadWorkspaceData(res.user);
+        }}
+        onDecline={handleSignOut}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/40 dark:bg-black/60 lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
 
       {/* Sidebar */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+          <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
               <svg
                 width="24"
@@ -504,7 +703,7 @@ export default function App() {
                 viewBox="0 0 28 28"
                 fill="none"
                 aria-hidden="true"
-                className="text-emerald-700 shrink-0"
+                className="text-emerald-700 dark:text-emerald-400 shrink-0"
               >
                 <rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" strokeWidth="2" />
                 <path
@@ -515,7 +714,7 @@ export default function App() {
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="font-display text-base font-bold tracking-tight text-slate-900">
+              <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 WireGate
               </span>
             </div>
@@ -523,7 +722,7 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label={t('app.closeMenu')}
-              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              className="lg:hidden p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded"
             >
               <X className="w-4 h-4" />
             </button>
@@ -542,8 +741,8 @@ export default function App() {
                   }}
                   className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     isActive
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
                   {item.icon}
@@ -555,34 +754,39 @@ export default function App() {
         </div>
 
         {/* User Profile & Actions Footer */}
-        <div className="p-4 border-t border-slate-200 space-y-3">
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex items-center gap-3 min-w-0">
             {currentUser.photoURL ? (
               <img
                 src={currentUser.photoURL}
                 alt={currentUser.displayName}
                 referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
               />
             ) : (
-              <div className="w-9 h-9 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-full bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center shrink-0">
                 {currentUser.displayName.slice(0, 2).toUpperCase()}
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 truncate">
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {currentUser.displayName}
               </div>
-              <div className="text-xs text-slate-500 truncate">
-                {currentUser.role === 'admin' ? t('app.adminGroup') : t('app.userGroup')}
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {currentUser.groupName ||
+                  (currentUser.role === 'admin' ? t('app.adminGroup') : t('app.userGroup'))}
                 <span aria-hidden="true"> · </span>
                 <span className="font-mono tabular-nums">
-                  {myClients.length}/{currentUser.maxConnections}
+                  {myClients.length}/
+                  {canManageAllClients || currentUser.maxConnections === null
+                    ? '∞'
+                    : currentUser.maxConnections}
                 </span>
               </div>
             </div>
           </div>
 
+          <ThemeSwitcher className="w-full" />
           <LanguageSwitcher className="w-full" />
 
           <div className="space-y-1.5">
@@ -590,7 +794,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setChangePwModalOpen(true)}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>{t('app.changePassword')}</span>
@@ -600,7 +804,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleSignOut}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>{t('app.signOut')}</span>
@@ -611,31 +815,32 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8 shrink-0">
+        <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 flex items-center justify-between gap-8 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label={t('app.openMenu')}
-              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+              className="lg:hidden p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">{t('app.name')}</span>
-              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">/</span>
-              <h1 className="font-display font-semibold text-slate-900 truncate">
+              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline whitespace-nowrap">{t('app.name')}</span>
+              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">/</span>
+              <h1 className="font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {viewTitleMap[activeView]}
               </h1>
             </div>
           </div>
 
-          {(activeView === 'my-clients' || activeView === 'all-clients') && (
+          {((activeView === 'my-clients' && canManageOwnClients) ||
+            (activeView === 'all-clients' && canManageAllClients)) && (
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
               disabled={activeView === 'my-clients' && myQuotaReached}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 dark:bg-emerald-600 rounded-lg hover:bg-emerald-800 dark:hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>{t('app.newConnection')}</span>
@@ -645,22 +850,22 @@ export default function App() {
 
         <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
           {currentUser.mustChangePassword && !pwBannerDismissed && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs sm:text-sm text-amber-900">
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
                 {t('app.defaultPasswordBanner', { username: currentUser.username })}
               </p>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setChangePwModalOpen(true)}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-800 rounded-lg hover:bg-amber-900 cursor-pointer whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-800 dark:bg-amber-600 rounded-lg hover:bg-amber-900 dark:hover:bg-amber-500 cursor-pointer whitespace-nowrap"
                 >
                   {t('app.changePassword')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setPwBannerDismissed(true)}
-                  className="px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 rounded-lg cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-lg cursor-pointer whitespace-nowrap"
                 >
                   {t('app.later')}
                 </button>
@@ -676,6 +881,7 @@ export default function App() {
               allUsers={allUsers}
               server={serverSettings}
               loading={clientsLoading}
+              canManage={canManageOwnClients}
               onOpenCreate={() => setCreateModalOpen(true)}
               onOpenQr={(c) => setQrClient(c)}
               onOpenEdit={(c) => setEditClient(c)}
@@ -690,7 +896,11 @@ export default function App() {
             />
           )}
 
-          {activeView === 'all-clients' && isAdmin && (
+          {activeView === 'status' && canViewStatus && (
+            <StatusView clients={allClients} canControlServer={canControlServer} />
+          )}
+
+          {activeView === 'all-clients' && canManageAllClients && (
             <ClientsView
               mode="all"
               clients={allClients}
@@ -698,6 +908,7 @@ export default function App() {
               allUsers={allUsers}
               server={serverSettings}
               loading={clientsLoading}
+              canManage={canManageAllClients}
               onOpenCreate={() => setCreateModalOpen(true)}
               onOpenQr={(c) => setQrClient(c)}
               onOpenEdit={(c) => setEditClient(c)}
@@ -709,18 +920,34 @@ export default function App() {
                 await deleteClient(c.id);
                 await loadWorkspaceData(currentUser);
               }}
+              onReassignOwner={async (c, targetUserId) => {
+                await updateClient(c.id, { ownerId: targetUserId });
+                await loadWorkspaceData(currentUser);
+              }}
             />
           )}
 
-          {activeView === 'users' && isAdmin && (
+          {activeView === 'firewall' && canManageFirewall && (
+            <FirewallView
+              clients={allClients}
+              users={allUsers}
+              interfaceName={serverSettings.interfaceName}
+            />
+          )}
+
+          {activeView === 'users' && canViewUsersSection && (
             <UsersView
               users={allUsers}
               invites={invites}
+              groups={groups}
               currentUser={currentUser}
+              server={serverSettings}
               defaultLimit={serverSettings.defaultConnectionLimit}
               minPasswordLength={authConfig.localMinPasswordLength}
               localAuthEnabled={authConfig.localAuthEnabled}
               ssoEnabled={authConfig.ssoEnabled}
+              canManageUsers={canManageUsers}
+              canManageGroups={canManageGroups}
               onUpdateUser={async (u, updates) => {
                 await adminUpdateUser(u.uid, updates);
                 await loadWorkspaceData(currentUser);
@@ -733,23 +960,36 @@ export default function App() {
                 await adminDeleteUser(u.uid);
                 await loadWorkspaceData(currentUser);
               }}
-              onCreateInvite={async (email, role, maxConnections) => {
-                await adminCreateInvite({ email, role, maxConnections });
+              onCreateInvite={async (input) => {
+                await adminCreateInvite(input);
                 await loadWorkspaceData(currentUser);
               }}
               onDeleteInvite={async (inv) => {
                 await adminDeleteInvite(inv.id);
                 await loadWorkspaceData(currentUser);
               }}
+              onCreateGroup={async (input) => {
+                await adminCreateGroup(input);
+                await loadWorkspaceData(currentUser);
+              }}
+              onUpdateGroup={async (id, updates) => {
+                await adminUpdateGroup(id, updates);
+                await loadWorkspaceData(currentUser);
+              }}
+              onDeleteGroup={async (id) => {
+                await adminDeleteGroup(id);
+                await loadWorkspaceData(currentUser);
+              }}
             />
           )}
 
-          {activeView === 'server' && isAdmin && (
+          {activeView === 'server' && canManageServer && (
             <ServerSettingsView
               server={serverSettings}
               secrets={serverSecrets}
               clients={allClients}
               users={allUsers}
+              canControlServer={canControlServer}
               onSave={async (settings, secrets) => {
                 const updated = await adminUpdateServer(settings, secrets);
                 setServerSettings(updated.serverSettings);
@@ -763,13 +1003,36 @@ export default function App() {
             />
           )}
 
-          {activeView === 'sso-audit' && isAdmin && (
+          {activeView === 'api' && canAccessApiView && (
+            <ApiView
+              currentUser={currentUser}
+              canManageAllTokens={canManageSettings}
+            />
+          )}
+
+          {activeView === 'sso-audit' && canManageSettings && (
             <SsoAuditView
               authConfig={authConfig}
               server={serverSettings}
               secrets={serverSecrets}
               auditLogs={auditLogs}
               configYaml={configYaml}
+              databaseStatus={databaseStatus}
+              onDatabaseUpdated={async (nextStatus, refreshWorkspace) => {
+                setDatabaseStatus(nextStatus);
+                if (refreshWorkspace) {
+                  try {
+                    const freshAuth = await fetchAuthConfig();
+                    setAuthConfig(freshAuth);
+                  } catch {
+                    // Ignore transient authConfig refresh error
+                  }
+                  await loadWorkspaceData(currentUser);
+                } else {
+                  const logs = await adminFetchAuditLogs().catch(() => null);
+                  if (logs) setAuditLogs(logs);
+                }
+              }}
               onReloadConfigYaml={async () => {
                 const reloaded = await adminReloadConfigYaml();
                 setConfigYaml({ path: reloaded.path, yaml: reloaded.yaml });
@@ -785,9 +1048,25 @@ export default function App() {
                 setServerSecrets(updated.serverSecrets);
                 await loadWorkspaceData(currentUser);
               }}
+              onSaveLegal={async (payload) => {
+                const updated = await adminUpdateLegal(payload);
+                setAuthConfig((prev) => ({ ...prev, ...updated.authConfig }));
+                await loadWorkspaceData(currentUser);
+                return { affectedUsersCount: updated.affectedUsersCount };
+              }}
+              onRequireTermsReacceptance={async () => {
+                const updated = await adminRequireTermsReacceptance();
+                setAuthConfig((prev) => ({ ...prev, ...updated.authConfig }));
+                await loadWorkspaceData(currentUser);
+                return {
+                  termsVersion: updated.termsVersion,
+                  affectedUsersCount: updated.affectedUsersCount,
+                };
+              }}
             />
           )}
         </main>
+        <ImprintFooter authConfig={authConfig} variant="workspace" />
       </div>
 
       {/* Modals */}
@@ -795,10 +1074,10 @@ export default function App() {
         isOpen={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         currentUser={currentUser}
-        allUsers={isAdmin ? allUsers : [currentUser]}
-        clients={isAdmin ? allClients : myClients}
+        allUsers={canManageAllClients ? allUsers : [currentUser]}
+        clients={canManageAllClients ? allClients : myClients}
         server={serverSettings}
-        allowTargetUserSelect={isAdmin && activeView === 'all-clients'}
+        allowTargetUserSelect={canManageAllClients}
         onCreate={async (payload) => {
           const created = await createClient({
             name: payload.name,
@@ -808,6 +1087,9 @@ export default function App() {
             persistentKeepalive: payload.persistentKeepalive,
             usePresharedKey: payload.usePresharedKey,
             notes: payload.notes,
+            ipv4RoutedSubnets: payload.ipv4RoutedSubnets,
+            assignIpv4Subnet: payload.assignIpv4Subnet,
+            ipv4SubnetPrefixLength: payload.ipv4SubnetPrefixLength,
             ipv6RoutedSubnets: payload.ipv6RoutedSubnets,
             assignIpv6Subnet: payload.assignIpv6Subnet,
             ipv6SubnetPrefixLength: payload.ipv6SubnetPrefixLength,
@@ -825,9 +1107,13 @@ export default function App() {
 
       <EditClientModal
         client={editClient}
-        isAdmin={isAdmin}
+        isAdmin={canManageAllClients}
+        allUsers={canManageAllClients ? allUsers : [currentUser]}
+        canRequestIpv4Subnets={canRequestSubnets}
+        maxIpv4SubnetPrefix={currentUser.maxIpv4SubnetPrefix ?? null}
+        maxIpv6SubnetPrefix={currentUser.maxIpv6SubnetPrefix ?? null}
         server={serverSettings}
-        clients={isAdmin ? allClients : myClients}
+        clients={canManageAllClients ? allClients : myClients}
         onClose={() => setEditClient(null)}
         onSave={async (client, updates) => {
           await updateClient(client.id, updates);

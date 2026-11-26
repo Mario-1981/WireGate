@@ -27,8 +27,15 @@ services:
       WIREGATE_CONFIG_YAML: /app/data/wiregate.yaml
       # Optional eigenes Session-Secret setzen:
       # SESSION_SECRET: "ersetze-mich-durch-zufaelligen-hex-string"
+      # Datenbank: Standardmaessig SQLite (/app/data/wiregate.db); optional spaeter im Admin-Bereich zu MariaDB migrierbar
+      # WIREGATE_DB_TYPE: "sqlite"
+      # WIREGATE_MARIADB_HOST: "mariadb"
+      # WIREGATE_MARIADB_PORT: "3306"
+      # WIREGATE_MARIADB_DATABASE: "wiregate"
+      # WIREGATE_MARIADB_USER: "wiregate"
+      # WIREGATE_MARIADB_PASSWORD: ""
     volumes:
-      # Persistente Datenbank & Konsolen-YAML (data/wiregate.yaml + data/wiregate.json)
+      # Persistente Datenbank (SQLite data/wiregate.db + data/database.json) & Konsolen-YAML (data/wiregate.yaml)
       - ./data:/app/data
       # Live WireGuard Server-Konfiguration (/etc/wireguard/wg0.conf)
       - ./wireguard:/etc/wireguard

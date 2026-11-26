@@ -1,13 +1,27 @@
 import type {
+  AdminFirewallResponse,
+  AdminSystemStatus,
+  ApiToken,
   AuditLog,
   AuthPublicConfig,
+  DatabaseEngine,
+  DatabaseMigrationResult,
+  DatabaseStatusInfo,
+  FirewallDefaultPolicy,
+  FirewallRule,
+  MariaDbTestResult,
+  PermissionKey,
   ServerSecrets,
   ServerSettings,
+  UserGroup,
   UserInvite,
   UserProfile,
   UserRole,
   UserStatus,
   WireGuardClient,
+  WireGuardControlAction,
+  WireGuardServiceControlResponse,
+  WgImportPreview,
 } from '../types/wireguard';
 import { translateStatic } from './i18n';
 
@@ -60,6 +74,9 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   }
 
   if (!res.ok) {
+    if (res.status === 403 && parsed.code === 'TERMS_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wiregate:terms-required'));
+    }
     const errMsg =
       typeof parsed.error === 'string' && parsed.error
         ? parsed.error
@@ -74,6 +91,18 @@ export async function fetchAuthConfig(): Promise<AuthPublicConfig> {
   return apiRequest<AuthPublicConfig>('/api/auth/config');
 }
 
+export async function parseSetupWgConf(payload: {
+  wgConf: string;
+  filename?: string;
+  wanInterface?: string;
+  interfaceName?: string;
+}): Promise<{ preview: WgImportPreview }> {
+  return apiRequest<{ preview: WgImportPreview }>('/api/auth/setup/parse-wg-conf', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function completeInitialSetup(payload: {
   username: string;
   displayName?: string;
@@ -81,15 +110,21 @@ export async function completeInitialSetup(payload: {
   password: string;
   endpoint?: string;
   listenPort?: number;
+  wgConf?: string;
+  wgFilename?: string;
+  wanInterface?: string;
+  interfaceName?: string;
 }): Promise<{
   token: string;
   user: UserProfile;
   serverSettings: ServerSettings;
+  importedPeersCount?: number;
 }> {
   const res = await apiRequest<{
     token: string;
     user: UserProfile;
     serverSettings: ServerSettings;
+    importedPeersCount?: number;
   }>('/api/auth/setup', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -128,7 +163,8 @@ export async function localLogin(
 export async function localRegister(
   displayName: string,
   email: string,
-  password: string
+  password: string,
+  acceptedTerms?: boolean
 ): Promise<{
   token: string;
   user: UserProfile;
@@ -140,10 +176,17 @@ export async function localRegister(
     serverSettings: ServerSettings;
   }>('/api/auth/local/register', {
     method: 'POST',
-    body: JSON.stringify({ displayName, email, password }),
+    body: JSON.stringify({ displayName, email, password, acceptedTerms }),
   });
   setStoredToken(res.token);
   return res;
+}
+
+export async function acceptTerms(): Promise<{ user: UserProfile }> {
+  return apiRequest<{ user: UserProfile }>('/api/auth/accept-terms', {
+    method: 'POST',
+    body: JSON.stringify({ accepted: true }),
+  });
 }
 
 export async function changeOwnPassword(
@@ -197,6 +240,9 @@ export async function createClient(payload: {
   persistentKeepalive: number;
   usePresharedKey: boolean;
   notes: string;
+  ipv4RoutedSubnets?: string;
+  assignIpv4Subnet?: boolean;
+  ipv4SubnetPrefixLength?: number;
   ipv6RoutedSubnets?: string;
   assignIpv6Subnet?: boolean;
   ipv6SubnetPrefixLength?: number;
@@ -213,12 +259,20 @@ export async function updateClient(
   payload: {
     name?: string;
     enabled?: boolean;
+    ownerId?: string;
     allowedIPs?: string;
     dns?: string;
     persistentKeepalive?: number;
     notes?: string;
     regenerateKeys?: boolean;
+    ipv4RoutedSubnets?: string;
+    assignIpv4Subnet?: boolean;
+    ipv4SubnetPrefixLength?: number;
+    clearIpv4Subnets?: boolean;
     ipv6RoutedSubnets?: string;
+    assignIpv6Subnet?: boolean;
+    ipv6SubnetPrefixLength?: number;
+    clearIpv6Subnets?: boolean;
   }
 ): Promise<WireGuardClient> {
   const data = await apiRequest<{ client: WireGuardClient }>(`/api/clients/${encodeURIComponent(id)}`, {
@@ -239,12 +293,60 @@ export async function adminFetchUsers(): Promise<{
   return apiRequest<{ users: UserProfile[]; invites: UserInvite[] }>('/api/admin/users');
 }
 
+export async function adminFetchGroups(): Promise<UserGroup[]> {
+  const data = await apiRequest<{ groups: UserGroup[] }>('/api/admin/groups');
+  return data.groups;
+}
+
+export async function adminCreateGroup(payload: {
+  name: string;
+  description?: string;
+  permissions: PermissionKey[];
+  maxConnections?: number | null;
+  maxIpv4SubnetPrefix?: number | null;
+  maxIpv6SubnetPrefix?: number | null;
+}): Promise<UserGroup> {
+  const data = await apiRequest<{ group: UserGroup }>('/api/admin/groups', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.group;
+}
+
+export async function adminUpdateGroup(
+  id: string,
+  payload: {
+    name?: string;
+    description?: string;
+    permissions?: PermissionKey[];
+    maxConnections?: number | null;
+    maxIpv4SubnetPrefix?: number | null;
+    maxIpv6SubnetPrefix?: number | null;
+  }
+): Promise<UserGroup> {
+  const data = await apiRequest<{ group: UserGroup }>(
+    `/api/admin/groups/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.group;
+}
+
+export async function adminDeleteGroup(id: string): Promise<{ ok: boolean; reassignedUsers: number }> {
+  return apiRequest<{ ok: boolean; reassignedUsers: number }>(
+    `/api/admin/groups/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+}
+
 export async function adminCreateLocalUser(payload: {
   displayName: string;
   email: string;
   password: string;
-  role: UserRole;
-  maxConnections: number;
+  role?: UserRole;
+  groupId?: string;
 }): Promise<UserProfile> {
   const data = await apiRequest<{ user: UserProfile }>('/api/admin/users/local', {
     method: 'POST',
@@ -257,8 +359,8 @@ export async function adminUpdateUser(
   uid: string,
   payload: {
     role?: UserRole;
+    groupId?: string;
     status?: UserStatus;
-    maxConnections?: number;
     newPassword?: string;
   }
 ): Promise<UserProfile> {
@@ -278,8 +380,8 @@ export async function adminDeleteUser(uid: string): Promise<void> {
 
 export async function adminCreateInvite(payload: {
   email: string;
-  role: UserRole;
-  maxConnections: number;
+  role?: UserRole;
+  groupId?: string;
 }): Promise<UserInvite> {
   const data = await apiRequest<{ invite: UserInvite }>('/api/admin/invites', {
     method: 'POST',
@@ -344,6 +446,41 @@ export async function adminUpdateAuthConfig(payload: {
   });
 }
 
+export async function adminUpdateLegal(payload: {
+  imprintMode?: 'none' | 'text' | 'url';
+  imprintUrl?: string;
+  imprintText?: string;
+  privacyMode?: 'none' | 'text' | 'url';
+  privacyUrl?: string;
+  privacyText?: string;
+  termsMode?: 'none' | 'text' | 'url';
+  termsUrl?: string;
+  termsText?: string;
+  requireTermsReacceptance?: boolean;
+}): Promise<{ authConfig: AuthPublicConfig; affectedUsersCount?: number }> {
+  return apiRequest<{ authConfig: AuthPublicConfig; affectedUsersCount?: number }>(
+    '/api/admin/legal',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function adminRequireTermsReacceptance(): Promise<{
+  authConfig: AuthPublicConfig;
+  termsVersion: number;
+  affectedUsersCount: number;
+}> {
+  return apiRequest<{
+    authConfig: AuthPublicConfig;
+    termsVersion: number;
+    affectedUsersCount: number;
+  }>('/api/admin/legal/require-terms-reacceptance', {
+    method: 'POST',
+  });
+}
+
 export async function adminFetchAuditLogs(): Promise<AuditLog[]> {
   const data = await apiRequest<{ auditLogs: AuditLog[] }>('/api/admin/audit-logs');
   return data.auditLogs;
@@ -368,3 +505,124 @@ export async function adminReloadConfigYaml(): Promise<{
     serverSecrets: ServerSecrets;
   }>('/api/admin/config-yaml/reload', { method: 'POST' });
 }
+
+export async function adminFetchStatus(): Promise<AdminSystemStatus> {
+  return apiRequest<AdminSystemStatus>('/api/admin/wireguard-status');
+}
+
+export async function adminSyncWireGuard(): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>('/api/admin/wireguard-sync', { method: 'POST' });
+}
+
+export async function adminControlWireGuard(
+  action: WireGuardControlAction
+): Promise<WireGuardServiceControlResponse> {
+  return apiRequest<WireGuardServiceControlResponse>('/api/admin/wireguard-control', {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+export async function adminFetchFirewall(): Promise<AdminFirewallResponse> {
+  return apiRequest<AdminFirewallResponse>('/api/admin/firewall');
+}
+
+export async function adminSaveFirewall(payload: {
+  defaultPolicy: FirewallDefaultPolicy;
+  allowSameUserCommunication: boolean;
+  rules: Array<Partial<FirewallRule>>;
+}): Promise<AdminFirewallResponse> {
+  return apiRequest<AdminFirewallResponse>('/api/admin/firewall', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminApplyFirewall(): Promise<{
+  ok: boolean;
+  applied: boolean;
+  script: string;
+  runtimeError?: string;
+  runtimeEnabled: boolean;
+}> {
+  return apiRequest('/api/admin/firewall/apply', { method: 'POST' });
+}
+
+export async function fetchApiTokens(scope: 'mine' | 'all' = 'mine'): Promise<{
+  tokens: ApiToken[];
+  canUseApi: boolean;
+}> {
+  return apiRequest<{
+    tokens: ApiToken[];
+    canUseApi: boolean;
+  }>(`/api/tokens?scope=${scope}`);
+}
+
+export async function createApiToken(payload: {
+  name: string;
+  expiresInDays?: number | null;
+}): Promise<{ token: ApiToken; rawToken: string }> {
+  return apiRequest<{ token: ApiToken; rawToken: string }>('/api/tokens', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteApiToken(id: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface MariaDbConfigInput {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password?: string;
+  clearPassword?: boolean;
+  ssl: boolean;
+}
+
+export async function adminFetchDatabase(): Promise<DatabaseStatusInfo> {
+  const data = await apiRequest<{ database: DatabaseStatusInfo }>('/api/admin/database');
+  return data.database;
+}
+
+export async function adminTestMariaDb(
+  payload: MariaDbConfigInput
+): Promise<MariaDbTestResult> {
+  return apiRequest<MariaDbTestResult>('/api/admin/database/test-mariadb', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminSaveMariaDbConfig(
+  payload: MariaDbConfigInput
+): Promise<DatabaseStatusInfo> {
+  const data = await apiRequest<{ database: DatabaseStatusInfo }>(
+    '/api/admin/database/mariadb-config',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.database;
+}
+
+export async function adminMigrateDatabase(payload: {
+  targetEngine: DatabaseEngine;
+  mode?: 'copy' | 'use-existing';
+  mariadb?: MariaDbConfigInput;
+}): Promise<DatabaseMigrationResult> {
+  const data = await apiRequest<DatabaseMigrationResult>('/api/admin/database/migrate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (data.token) {
+    setStoredToken(data.token);
+  }
+  return data;
+}
+
