@@ -30,6 +30,13 @@ function applyThemeToDom(resolved: ResolvedTheme): void {
   const root = document.documentElement;
   root.classList.toggle('dark', resolved === 'dark');
   root.style.colorScheme = resolved;
+
+  const metaTheme =
+    document.getElementById('wiregate-theme-color') ||
+    document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', resolved === 'dark' ? '#020617' : '#f8fafc');
+  }
 }
 
 interface ThemeContextValue {

@@ -10,6 +10,8 @@
 @layer base {
   html {
     color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 
   html.dark {
@@ -20,6 +22,7 @@
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
+    overscroll-behavior-y: none;
   }
 
   html.dark body {
@@ -34,8 +37,37 @@
   code, pre, .font-mono {
     font-family: var(--font-mono);
   }
+
+  button, a, [role="button"], [role="switch"] {
+    touch-action: manipulation;
+  }
+
+  /* Prevent iOS Safari from auto-zooming when focusing inputs below 16px on touch phones */
+  @media (pointer: coarse) and (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
 }

@@ -3,7 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import { applyFirewallRuntime } from './firewall.ts';
-import { parseIpv4SubnetList, parseIpv6SubnetList, type WireGateDatabase } from './store.ts';
+import {
+  parseIpv4SubnetList,
+  parseIpv6SubnetList,
+  type StoredInternetGateway,
+  type WireGateDatabase,
+} from './store.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -135,6 +140,57 @@ function sanitizeIface(name: string): string {
   return (name || 'wg0').replace(/[^a-zA-Z0-9_-]/g, '') || 'wg0';
 }
 
+function getConfinedConfPath(iface: string): string | null {
+  const safe = sanitizeIface(iface);
+  const resolvedDir = path.resolve(WG_CONFIG_DIR);
+  const resolvedPath = path.resolve(resolvedDir, `${safe}.conf`);
+  const rel = path.relative(resolvedDir, resolvedPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return resolvedPath;
+}
+
+export function renderGatewayServerWgConf(
+  db: WireGateDatabase,
+  gw: StoredInternetGateway
+): string {
+  const iface = sanitizeIface(gw.interfaceName);
+  const ipv6Enabled = Boolean(db.serverSettings.ipv6Enabled);
+  const addresses = [`${gw.tunnelServerIpv4}/30`];
+  const allowedIps = ['0.0.0.0/0'];
+
+  if (ipv6Enabled && gw.tunnelServerIpv6) {
+    addresses.push(`${gw.tunnelServerIpv6}/64`);
+    allowedIps.push('::/0');
+  }
+
+  const lines: string[] = [
+    `# WireGate Internet-Gateway Server Interface: ${gw.name} (${iface})`,
+    `# Dedicated Routing Table: ${gw.routingTable} (managed via WireGate Policy Routing)`,
+    '[Interface]',
+    `PrivateKey = ${gw.serverPrivateKey}`,
+    `Address = ${addresses.join(', ')}`,
+    `ListenPort = ${gw.listenPort}`,
+    'Table = off',
+  ];
+
+  if (gw.mtu > 0) {
+    lines.push(`MTU = ${gw.mtu}`);
+  }
+
+  lines.push('');
+  lines.push(`# Remote Exit Node Peer: ${gw.name}`);
+  lines.push('[Peer]');
+  lines.push(`PublicKey = ${gw.clientPublicKey}`);
+  if (gw.presharedKey) {
+    lines.push(`PresharedKey = ${gw.presharedKey}`);
+  }
+  lines.push(`AllowedIPs = ${allowedIps.join(', ')}`);
+
+  return `${lines.join('\n')}\n`;
+}
+
 export function renderServerWgConf(db: WireGateDatabase): string {
   const server = db.serverSettings;
   const secrets = db.serverSecrets;
@@ -219,7 +275,8 @@ function writeWgConfFile(db: WireGateDatabase): string | null {
       fs.mkdirSync(WG_CONFIG_DIR, { recursive: true });
     }
     const iface = sanitizeIface(db.serverSettings.interfaceName);
-    const confPath = path.join(WG_CONFIG_DIR, `${iface}.conf`);
+    const confPath = getConfinedConfPath(iface);
+    if (!confPath) return null;
     const content = renderServerWgConf(db);
     fs.writeFileSync(confPath, content, { encoding: 'utf-8', mode: 0o600 });
     return confPath;
@@ -227,6 +284,28 @@ function writeWgConfFile(db: WireGateDatabase): string | null {
     console.warn('WireGuard-Konfigurationsdatei konnte nicht geschrieben werden:', err);
     return null;
   }
+}
+
+function writeGatewayWgConfFiles(db: WireGateDatabase): Map<string, string> {
+  const written = new Map<string, string>();
+  if (!WG_RUNTIME_ENABLED) return written;
+  try {
+    if (!fs.existsSync(WG_CONFIG_DIR)) {
+      fs.mkdirSync(WG_CONFIG_DIR, { recursive: true });
+    }
+    for (const gw of db.internetGateways || []) {
+      const confPath = getConfinedConfPath(gw.interfaceName);
+      if (!confPath) continue;
+      if (gw.enabled) {
+        const content = renderGatewayServerWgConf(db, gw);
+        fs.writeFileSync(confPath, content, { encoding: 'utf-8', mode: 0o600 });
+        written.set(gw.id, confPath);
+      }
+    }
+  } catch (err) {
+    console.warn('Gateway-WireGuard-Konfigurationsdateien konnten nicht geschrieben werden:', err);
+  }
+  return written;
 }
 
 async function isInterfaceUp(iface: string): Promise<boolean> {
@@ -252,11 +331,75 @@ async function bringInterfaceDown(iface: string, confPath: string | null): Promi
   }
 }
 
+async function syncGatewayInterfaces(
+  db: WireGateDatabase,
+  options: { fullRestart?: boolean } = {}
+): Promise<void> {
+  const writtenMap = writeGatewayWgConfFiles(db);
+  if (!isWireGuardRuntimeAvailable()) return;
+
+  const wgQuickBin = resolveBinary('wg-quick')!;
+  const wgBin = resolveBinary('wg');
+  const bashBin = resolveBinary('bash') || '/bin/bash';
+  const gateways = db.internetGateways || [];
+
+  for (const gw of gateways) {
+    const gwIface = sanitizeIface(gw.interfaceName);
+    const confPath = writtenMap.get(gw.id) || getConfinedConfPath(gwIface);
+    try {
+      const up = await isInterfaceUp(gwIface);
+      if (!gw.enabled) {
+        if (up) {
+          await bringInterfaceDown(gwIface, confPath);
+        }
+        continue;
+      }
+      if (!confPath) continue;
+
+      if (options.fullRestart && up) {
+        await bringInterfaceDown(gwIface, confPath);
+        await execFileAsync(wgQuickBin, ['up', confPath]);
+      } else if (!up) {
+        await execFileAsync(wgQuickBin, ['up', confPath]);
+      } else if (wgBin) {
+        await execFileAsync(bashBin, [
+          '-c',
+          `"${wgBin}" syncconf "${gwIface}" <("${wgQuickBin}" strip "${confPath}")`,
+        ]);
+      } else {
+        await bringInterfaceDown(gwIface, confPath);
+        await execFileAsync(wgQuickBin, ['up', confPath]);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`Internet-Gateway-Interface "${gwIface}" konnte nicht synchronisiert werden:`, msg);
+    }
+  }
+}
+
+export async function teardownGatewayInterface(interfaceName: string): Promise<void> {
+  await enqueueOperation(async () => {
+    const gwIface = sanitizeIface(interfaceName);
+    const confPath = getConfinedConfPath(gwIface);
+    if (isWireGuardRuntimeAvailable()) {
+      await bringInterfaceDown(gwIface, confPath);
+    }
+    if (confPath && fs.existsSync(confPath)) {
+      try {
+        fs.unlinkSync(confPath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  });
+}
+
 async function bringInterfaceUpOrSync(
   db: WireGateDatabase,
   options: { fullRestart?: boolean } = {}
 ): Promise<{ applied: boolean; interfaceUp: boolean; error?: string }> {
   const confPath = writeWgConfFile(db);
+  writeGatewayWgConfFiles(db);
   if (!isWireGuardRuntimeAvailable() || !confPath) {
     return { applied: false, interfaceUp: false };
   }
@@ -272,6 +415,7 @@ async function bringInterfaceUpOrSync(
     if (options.fullRestart && up) {
       await bringInterfaceDown(iface, confPath);
       await execFileAsync(wgQuickBin, ['up', confPath]);
+      await syncGatewayInterfaces(db, { fullRestart: true });
       await applyFirewallRuntime(db);
       supervisor.lastError = null;
       return { applied: true, interfaceUp: true };
@@ -288,6 +432,7 @@ async function bringInterfaceUpOrSync(
       await bringInterfaceDown(iface, confPath);
       await execFileAsync(wgQuickBin, ['up', confPath]);
     }
+    await syncGatewayInterfaces(db, { fullRestart: options.fullRestart });
     await applyFirewallRuntime(db);
     supervisor.lastError = null;
     return { applied: true, interfaceUp: true };
@@ -365,6 +510,10 @@ export async function stopWireGuardService(
 
     try {
       await bringInterfaceDown(iface, confPath);
+      for (const gw of db.internetGateways || []) {
+        const gwIface = sanitizeIface(gw.interfaceName);
+        await bringInterfaceDown(gwIface, getConfinedConfPath(gwIface));
+      }
       const stillUp = await isInterfaceUp(iface);
       if (stillUp) {
         const msg = `WireGuard-Interface "${iface}" konnte nicht vollständig gestoppt werden.`;
@@ -444,8 +593,9 @@ export async function syncWireGuardRuntime(
   options: { fullRestart?: boolean } = {}
 ): Promise<void> {
   await enqueueOperation(async () => {
-    // Always keep wg0.conf on disk in sync with DB changes
+    // Always keep wg0.conf and gateway .conf files on disk in sync with DB changes
     writeWgConfFile(db);
+    writeGatewayWgConfFiles(db);
     // Respect explicit admin Stop: do not revive a manually stopped WireGuard interface
     if (supervisor.desiredState === 'stopped') {
       return;
@@ -482,9 +632,18 @@ export function bootAndWatchWireGuardService(
         const db = getDb();
         const iface = sanitizeIface(db.serverSettings.interfaceName);
         const up = await isInterfaceUp(iface);
-        if (!up) {
+        let anyGatewayDown = false;
+        for (const gw of db.internetGateways || []) {
+          if (!gw.enabled) continue;
+          const gwUp = await isInterfaceUp(sanitizeIface(gw.interfaceName));
+          if (!gwUp) {
+            anyGatewayDown = true;
+            break;
+          }
+        }
+        if (!up || anyGatewayDown) {
           console.warn(
-            `[WireGate Watchdog] Interface "${iface}" ist unerwartet inaktiv — automatischer Neustart wird ausgeführt...`
+            `[WireGate Watchdog] Interface "${iface}" oder aktives Internet-Gateway ist unerwartet inaktiv — automatischer Neustart wird ausgeführt...`
           );
           const res = await bringInterfaceUpOrSync(db, { fullRestart: false });
           if (res.interfaceUp) {
@@ -607,3 +766,76 @@ export async function getWireGuardRuntimeStatus(ifaceName: string): Promise<{
     };
   }
 }
+
+export interface GatewayRuntimeStatus {
+  gatewayId: string;
+  interfaceName: string;
+  runtimeEnabled: boolean;
+  interfaceUp: boolean;
+  configFileExists: boolean;
+  connected: boolean;
+  endpoint: string;
+  latestHandshake: number;
+  transferRx: number;
+  transferTx: number;
+}
+
+export async function getGatewayRuntimeStatuses(
+  db: WireGateDatabase
+): Promise<Record<string, GatewayRuntimeStatus>> {
+  const result: Record<string, GatewayRuntimeStatus> = {};
+  const runtimeAvailable = isWireGuardRuntimeAvailable();
+  const wgBin = runtimeAvailable ? resolveBinary('wg') : null;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  for (const gw of db.internetGateways || []) {
+    const iface = sanitizeIface(gw.interfaceName);
+    const confPath = getConfinedConfPath(iface);
+    const configFileExists = confPath ? fs.existsSync(confPath) : false;
+
+    const base: GatewayRuntimeStatus = {
+      gatewayId: gw.id,
+      interfaceName: iface,
+      runtimeEnabled: runtimeAvailable,
+      interfaceUp: false,
+      configFileExists,
+      connected: false,
+      endpoint: '',
+      latestHandshake: 0,
+      transferRx: 0,
+      transferTx: 0,
+    };
+
+    if (!runtimeAvailable || !gw.enabled) {
+      result[gw.id] = base;
+      continue;
+    }
+
+    try {
+      const up = await isInterfaceUp(iface);
+      base.interfaceUp = up;
+      if (up && wgBin) {
+        const { stdout } = await execFileAsync(wgBin, ['show', iface, 'dump']);
+        const lines = stdout.trim().split('\n').slice(1);
+        const peerCols = lines
+          .map((line) => line.split('\t'))
+          .find((cols) => cols.length >= 7 && cols[0] === gw.clientPublicKey);
+        if (peerCols) {
+          const latestHandshake = parseInt(peerCols[4] || '0', 10) || 0;
+          base.endpoint = peerCols[2] && peerCols[2] !== '(none)' ? peerCols[2] : '';
+          base.latestHandshake = latestHandshake;
+          base.transferRx = parseInt(peerCols[5] || '0', 10) || 0;
+          base.transferTx = parseInt(peerCols[6] || '0', 10) || 0;
+          base.connected = latestHandshake > 0 && nowSec - latestHandshake <= 180;
+        }
+      }
+    } catch {
+      // Leave defaults on read error
+    }
+
+    result[gw.id] = base;
+  }
+
+  return result;
+}
+

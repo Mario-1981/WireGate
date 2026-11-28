@@ -3,6 +3,7 @@ import { ArrowRight, ExternalLink, Eye, EyeOff, FileCheck2, X } from 'lucide-rea
 import { useI18n } from '../lib/i18n';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { PWAInstallButton } from './PWAInstallButton';
 import { getSafeImprintUrl, hasConfiguredTerms, ImprintFooter } from './ImprintFooter';
 import { LegalMarkdown } from './LegalMarkdown';
 import type { AuthPublicConfig } from '../types/wireguard';
@@ -110,13 +111,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col relative">
-      <div className="fixed top-4 right-4 z-10 flex items-center gap-2">
+    <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex flex-col relative pb-safe">
+      <div className="fixed top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-10 flex items-center gap-2">
+        <PWAInstallButton compact />
         <ThemeSwitcher compact />
         <LanguageSwitcher compact />
       </div>
 
-      <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 flex items-center justify-center px-4 sm:px-6 pt-16 pb-6">
         <div className="w-full max-w-[400px] space-y-6">
         <div className="flex flex-col items-center text-center">
           <div className="w-11 h-11 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center mb-4">

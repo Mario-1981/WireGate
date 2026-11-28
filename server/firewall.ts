@@ -6,8 +6,10 @@ import {
   parseIpv4SubnetList,
   parseIpv6CidrRange,
   parseIpv6SubnetList,
+  resolveEffectiveInternetGateway,
   type StoredFirewallConfig,
   type StoredFirewallRule,
+  type StoredInternetGateway,
   type WireGateDatabase,
 } from './store.ts';
 
@@ -16,6 +18,9 @@ const execFileAsync = promisify(execFile);
 const WG_RUNTIME_ENABLED = process.env.WG_RUNTIME_ENABLED === 'true';
 const WG_CONFIG_DIR = process.env.WG_CONFIG_DIR || '/etc/wireguard';
 const CHAIN_NAME = 'WIREGATE_FWD';
+const GW_NAT_CHAIN = 'WIREGATE_GW_NAT';
+const PBR_SUPPRESS_PREF = 10000;
+const PBR_GATEWAY_PREF = 20000;
 
 export function isValidIpv4Cidr(cidr: string): boolean {
   const parts = cidr.trim().split('/');
@@ -64,8 +69,72 @@ interface ResolvedEndpoints {
   ipv6: string[];
 }
 
+interface GatewayRoutingBinding {
+  gateway: StoredInternetGateway;
+  interfaceName: string;
+  routingTable: number;
+  ipv4Sources: string[];
+  ipv6Sources: string[];
+}
+
 function dedupe(items: string[]): string[] {
   return Array.from(new Set(items.filter(Boolean)));
+}
+
+function collectGatewayBindings(db: WireGateDatabase): {
+  activeGateways: Array<{ gateway: StoredInternetGateway; interfaceName: string }>;
+  bindings: GatewayRoutingBinding[];
+} {
+  const enabledGateways = (db.internetGateways || [])
+    .filter((g) => g.enabled)
+    .map((g) => ({
+      gateway: g,
+      interfaceName: sanitizeIface(g.interfaceName, `wg-gw${g.slot || 1}`),
+    }));
+
+  const ipv6Active = Boolean(db.serverSettings.ipv6Enabled);
+  const byGatewayId = new Map<string, { ipv4: string[]; ipv6: string[] }>();
+
+  for (const client of db.clients) {
+    if (!client.enabled) continue;
+    const effective = resolveEffectiveInternetGateway(db, client);
+    if (!effective.gateway) continue;
+
+    const bucket = byGatewayId.get(effective.gateway.id) || { ipv4: [], ipv6: [] };
+    if (client.ipv4Address) {
+      bucket.ipv4.push(`${client.ipv4Address.trim()}/32`);
+    }
+    for (const subnet of parseIpv4SubnetList(client.ipv4RoutedSubnets || '')) {
+      bucket.ipv4.push(subnet);
+    }
+    if (ipv6Active) {
+      if (client.ipv6Address) {
+        bucket.ipv6.push(`${client.ipv6Address.trim()}/128`);
+      }
+      for (const subnet of parseIpv6SubnetList(client.ipv6RoutedSubnets || '')) {
+        bucket.ipv6.push(subnet);
+      }
+    }
+    byGatewayId.set(effective.gateway.id, bucket);
+  }
+
+  const bindings: GatewayRoutingBinding[] = [];
+  for (const item of enabledGateways) {
+    const bucket = byGatewayId.get(item.gateway.id);
+    if (!bucket) continue;
+    const ipv4Sources = dedupe(bucket.ipv4);
+    const ipv6Sources = dedupe(bucket.ipv6);
+    if (ipv4Sources.length === 0 && ipv6Sources.length === 0) continue;
+    bindings.push({
+      gateway: item.gateway,
+      interfaceName: item.interfaceName,
+      routingTable: Math.max(201, Math.min(250, Math.floor(item.gateway.routingTable || 201))),
+      ipv4Sources,
+      ipv6Sources,
+    });
+  }
+
+  return { activeGateways: enabledGateways, bindings };
 }
 
 function resolveEntityAddresses(
@@ -150,7 +219,102 @@ function buildProtoArgs(rule: StoredFirewallRule, family: 'ipv4' | 'ipv6'): stri
 export interface CompiledFirewallPlan {
   ipv4Rules: string[][];
   ipv6Rules: string[][];
+  gatewayInterfaces: string[];
+  gatewayBindings: GatewayRoutingBinding[];
+  gatewayScript: string;
   script: string;
+}
+
+function buildGatewayRoutingScriptSection(
+  iface: string,
+  ipv6Active: boolean,
+  activeGateways: Array<{ gateway: StoredInternetGateway; interfaceName: string }>,
+  bindings: GatewayRoutingBinding[]
+): string[] {
+  const lines: string[] = [
+    '# --- Internet-Gateways: Policy-Based Routing & Tunnel-NAT ---',
+    `# Interne Netze (VPN, delegierte Subnetze, lokales LAN) laufen per suppress_prefixlength 0 immer über den Server (main).`,
+    `while ip -4 rule del pref ${PBR_SUPPRESS_PREF} 2>/dev/null; do :; done`,
+    `while ip -4 rule del pref ${PBR_GATEWAY_PREF} 2>/dev/null; do :; done`,
+  ];
+
+  if (ipv6Active) {
+    lines.push(
+      `while ip -6 rule del pref ${PBR_SUPPRESS_PREF} 2>/dev/null; do :; done`,
+      `while ip -6 rule del pref ${PBR_GATEWAY_PREF} 2>/dev/null; do :; done`
+    );
+  }
+
+  lines.push(
+    `iptables -t nat -N ${GW_NAT_CHAIN} 2>/dev/null || true`,
+    `iptables -t nat -F ${GW_NAT_CHAIN}`,
+    `iptables -t nat -C POSTROUTING -j ${GW_NAT_CHAIN} 2>/dev/null || iptables -t nat -I POSTROUTING 1 -j ${GW_NAT_CHAIN}`
+  );
+  if (ipv6Active) {
+    lines.push(
+      `ip6tables -t nat -N ${GW_NAT_CHAIN} 2>/dev/null || true`,
+      `ip6tables -t nat -F ${GW_NAT_CHAIN}`,
+      `ip6tables -t nat -C POSTROUTING -j ${GW_NAT_CHAIN} 2>/dev/null || ip6tables -t nat -I POSTROUTING 1 -j ${GW_NAT_CHAIN}`
+    );
+  }
+
+  if (activeGateways.length === 0) {
+    lines.push('# Keine aktiven Internet-Gateways konfiguriert.');
+    return lines;
+  }
+
+  for (const item of activeGateways) {
+    lines.push(`iptables -t nat -A ${GW_NAT_CHAIN} -o ${item.interfaceName} -j MASQUERADE`);
+    if (ipv6Active) {
+      lines.push(`ip6tables -t nat -A ${GW_NAT_CHAIN} -o ${item.interfaceName} -j MASQUERADE`);
+    }
+  }
+
+  if (bindings.length > 0) {
+    lines.push(`ip -4 rule add pref ${PBR_SUPPRESS_PREF} lookup main suppress_prefixlength 0`);
+    if (ipv6Active) {
+      lines.push(`ip -6 rule add pref ${PBR_SUPPRESS_PREF} lookup main suppress_prefixlength 0`);
+    }
+
+    for (const binding of bindings) {
+      lines.push(
+        `# Gateway "${binding.gateway.name}" -> Interface ${binding.interfaceName} (Tabelle ${binding.routingTable})`
+      );
+      lines.push(
+        `ip link show dev ${binding.interfaceName} >/dev/null 2>&1 && ip -4 route replace default dev ${binding.interfaceName} table ${binding.routingTable} || true`
+      );
+      for (const s4 of binding.ipv4Sources) {
+        lines.push(
+          `ip -4 rule add pref ${PBR_GATEWAY_PREF} iif ${iface} from ${s4} lookup ${binding.routingTable}`
+        );
+      }
+      if (ipv6Active && binding.ipv6Sources.length > 0) {
+        lines.push(
+          `ip link show dev ${binding.interfaceName} >/dev/null 2>&1 && ip -6 route replace default dev ${binding.interfaceName} table ${binding.routingTable} || true`
+        );
+        for (const s6 of binding.ipv6Sources) {
+          lines.push(
+            `ip -6 rule add pref ${PBR_GATEWAY_PREF} iif ${iface} from ${s6} lookup ${binding.routingTable}`
+          );
+        }
+      }
+    }
+  } else {
+    lines.push('# Aktive Internet-Gateways vorhanden, aktuell sind keine Clients zugeordnet.');
+  }
+
+  return lines;
+}
+
+export function compileGatewayRoutingScript(db: WireGateDatabase): string {
+  const iface = sanitizeIface(db.serverSettings.interfaceName, 'wg0');
+  const ipv6Active = Boolean(db.serverSettings.ipv6Enabled);
+  const { activeGateways, bindings } = collectGatewayBindings(db);
+  const lines = [
+    '#!/usr/bin/env bash',
+    ...buildGatewayRoutingScriptSection(iface, ipv6Active, activeGateways, bindings),
+  ];
+  return `${lines.join('\n')}\n`;
 }
 
 export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan {
@@ -165,6 +329,8 @@ export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan 
   const iface = sanitizeIface(db.serverSettings.interfaceName, 'wg0');
   const wan = sanitizeIface(db.serverSettings.wanInterface, 'eth0');
   const ipv6Active = Boolean(db.serverSettings.ipv6Enabled);
+  const { activeGateways, bindings } = collectGatewayBindings(db);
+  const gatewayInterfaces = activeGateways.map((g) => g.interfaceName);
 
   const ipv4Rules: string[][] = [];
   const ipv6Rules: string[][] = [];
@@ -187,11 +353,14 @@ export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan 
     if (rule.targetType === 'internet') {
       const proto4 = buildProtoArgs(rule, 'ipv4');
       const proto6 = buildProtoArgs(rule, 'ipv6');
-      for (const s4 of src.ipv4) {
-        pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-s', s4, ...proto4, '-j', jump]);
-      }
-      for (const s6 of src.ipv6) {
-        pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-s', s6, ...proto6, '-j', jump]);
+      const exitIfaces = dedupe([wan, ...gatewayInterfaces]);
+      for (const exitIface of exitIfaces) {
+        for (const s4 of src.ipv4) {
+          pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-o', exitIface, '-s', s4, ...proto4, '-j', jump]);
+        }
+        for (const s6 of src.ipv6) {
+          pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', exitIface, '-s', s6, ...proto6, '-j', jump]);
+        }
       }
       continue;
     }
@@ -265,9 +434,22 @@ export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan 
     }
   }
 
-  // 4. Default Policy (Internet-Only Isolation vs Open VPN)
+  // 4. Internet Gateway Forwarding & WAN Kill-Switch for Gateway-Assigned Clients
+  for (const binding of bindings) {
+    for (const s4 of binding.ipv4Sources) {
+      pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-o', binding.interfaceName, '-s', s4, '-j', 'ACCEPT']);
+      // Prevent silent fallback to server WAN if gateway tunnel is down
+      pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-s', s4, '-j', 'DROP']);
+    }
+    for (const s6 of binding.ipv6Sources) {
+      pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', binding.interfaceName, '-s', s6, '-j', 'ACCEPT']);
+      pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-s', s6, '-j', 'DROP']);
+    }
+  }
+
+  // 5. Default Policy (Internet-Only Isolation vs Open VPN)
   if (fw.defaultPolicy === 'internet-only') {
-    // Allow Internet access over WAN
+    // Allow Internet access over Server WAN for non-gateway clients
     pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-j', 'ACCEPT']);
     pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', wan, '-j', 'ACCEPT']);
     // Isolate VPN peers & block everything else not explicitly permitted above
@@ -276,22 +458,27 @@ export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan 
     pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-o', iface, '-j', 'DROP']);
     pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-j', 'DROP']);
   } else {
-    // Open VPN: allow internet & all peer-to-peer traffic
+    // Open VPN: allow internet & all peer-to-peer traffic (gateway clients already blocked from WAN above)
     pushRule('ipv4', ['-A', CHAIN_NAME, '-i', iface, '-j', 'ACCEPT']);
     pushRule('ipv6', ['-A', CHAIN_NAME, '-i', iface, '-j', 'ACCEPT']);
   }
+
+  const hookIfaces = dedupe([iface, ...gatewayInterfaces]);
+  const gatewaySection = buildGatewayRoutingScriptSection(iface, ipv6Active, activeGateways, bindings);
 
   // Build readable shell preview script
   const lines: string[] = [
     '#!/usr/bin/env bash',
     `# WireGate Firewall Policy (${fw.defaultPolicy}) — Interface: ${iface}, WAN: ${wan}`,
-    `# Same-User Mesh: ${fw.allowSameUserCommunication ? 'enabled' : 'disabled'} | Active Rules: ${fw.rules.filter((r) => r.enabled).length}`,
+    `# Same-User Mesh: ${fw.allowSameUserCommunication ? 'enabled' : 'disabled'} | Active Rules: ${fw.rules.filter((r) => r.enabled).length} | Active Internet Gateways: ${activeGateways.length}`,
     '',
     '# --- IPv4 (iptables) ---',
     `iptables -N ${CHAIN_NAME} 2>/dev/null || true`,
     `iptables -F ${CHAIN_NAME}`,
-    `iptables -C FORWARD -i ${iface} -j ${CHAIN_NAME} 2>/dev/null || iptables -I FORWARD 1 -i ${iface} -j ${CHAIN_NAME}`,
-    `iptables -C FORWARD -o ${iface} -j ${CHAIN_NAME} 2>/dev/null || iptables -I FORWARD 1 -o ${iface} -j ${CHAIN_NAME}`,
+    ...hookIfaces.flatMap((h) => [
+      `iptables -C FORWARD -i ${h} -j ${CHAIN_NAME} 2>/dev/null || iptables -I FORWARD 1 -i ${h} -j ${CHAIN_NAME}`,
+      `iptables -C FORWARD -o ${h} -j ${CHAIN_NAME} 2>/dev/null || iptables -I FORWARD 1 -o ${h} -j ${CHAIN_NAME}`,
+    ]),
     ...ipv4Rules.map((args) => `iptables ${args.join(' ')}`),
   ];
 
@@ -301,20 +488,27 @@ export function compileFirewallPlan(db: WireGateDatabase): CompiledFirewallPlan 
       '# --- IPv6 (ip6tables) ---',
       `ip6tables -N ${CHAIN_NAME} 2>/dev/null || true`,
       `ip6tables -F ${CHAIN_NAME}`,
-      `ip6tables -C FORWARD -i ${iface} -j ${CHAIN_NAME} 2>/dev/null || ip6tables -I FORWARD 1 -i ${iface} -j ${CHAIN_NAME}`,
-      `ip6tables -C FORWARD -o ${iface} -j ${CHAIN_NAME} 2>/dev/null || ip6tables -I FORWARD 1 -o ${iface} -j ${CHAIN_NAME}`,
+      ...hookIfaces.flatMap((h) => [
+        `ip6tables -C FORWARD -i ${h} -j ${CHAIN_NAME} 2>/dev/null || ip6tables -I FORWARD 1 -i ${h} -j ${CHAIN_NAME}`,
+        `ip6tables -C FORWARD -o ${h} -j ${CHAIN_NAME} 2>/dev/null || ip6tables -I FORWARD 1 -o ${h} -j ${CHAIN_NAME}`,
+      ]),
       ...ipv6Rules.map((args) => `ip6tables ${args.join(' ')}`)
     );
   }
 
+  lines.push('', ...gatewaySection);
+
   return {
     ipv4Rules,
     ipv6Rules,
+    gatewayInterfaces,
+    gatewayBindings: bindings,
+    gatewayScript: `#!/usr/bin/env bash\n${gatewaySection.join('\n')}\n`,
     script: `${lines.join('\n')}\n`,
   };
 }
 
-function resolveBinaryPath(binary: 'iptables' | 'ip6tables'): string | null {
+function resolveBinaryPath(binary: 'iptables' | 'ip6tables' | 'ip'): string | null {
   const candidates = [
     `/usr/sbin/${binary}`,
     `/sbin/${binary}`,
@@ -345,7 +539,7 @@ export function isFirewallRuntimeAvailable(): boolean {
 
 async function applyTableRules(
   binaryPath: string,
-  iface: string,
+  hookIfaces: string[],
   rules: string[][]
 ): Promise<void> {
   // Ensure chain exists
@@ -354,22 +548,162 @@ async function applyTableRules(
   await execFileAsync(binaryPath, ['-F', CHAIN_NAME]);
 
   // Ensure FORWARD jumps to WIREGATE_FWD at position 1 (takes precedence over generic ACCEPT hooks)
-  const hasInHook = await execFileAsync(binaryPath, ['-C', 'FORWARD', '-i', iface, '-j', CHAIN_NAME])
-    .then(() => true)
-    .catch(() => false);
-  if (!hasInHook) {
-    await execFileAsync(binaryPath, ['-I', 'FORWARD', '1', '-i', iface, '-j', CHAIN_NAME]);
-  }
+  for (const hookIface of hookIfaces) {
+    const hasInHook = await execFileAsync(binaryPath, ['-C', 'FORWARD', '-i', hookIface, '-j', CHAIN_NAME])
+      .then(() => true)
+      .catch(() => false);
+    if (!hasInHook) {
+      await execFileAsync(binaryPath, ['-I', 'FORWARD', '1', '-i', hookIface, '-j', CHAIN_NAME]);
+    }
 
-  const hasOutHook = await execFileAsync(binaryPath, ['-C', 'FORWARD', '-o', iface, '-j', CHAIN_NAME])
-    .then(() => true)
-    .catch(() => false);
-  if (!hasOutHook) {
-    await execFileAsync(binaryPath, ['-I', 'FORWARD', '1', '-o', iface, '-j', CHAIN_NAME]);
+    const hasOutHook = await execFileAsync(binaryPath, ['-C', 'FORWARD', '-o', hookIface, '-j', CHAIN_NAME])
+      .then(() => true)
+      .catch(() => false);
+    if (!hasOutHook) {
+      await execFileAsync(binaryPath, ['-I', 'FORWARD', '1', '-o', hookIface, '-j', CHAIN_NAME]);
+    }
   }
 
   for (const args of rules) {
     await execFileAsync(binaryPath, args);
+  }
+}
+
+async function applyGatewayNatChain(
+  binaryPath: string,
+  gatewayInterfaces: string[]
+): Promise<void> {
+  await execFileAsync(binaryPath, ['-t', 'nat', '-N', GW_NAT_CHAIN]).catch(() => undefined);
+  await execFileAsync(binaryPath, ['-t', 'nat', '-F', GW_NAT_CHAIN]);
+
+  const hasHook = await execFileAsync(binaryPath, ['-t', 'nat', '-C', 'POSTROUTING', '-j', GW_NAT_CHAIN])
+    .then(() => true)
+    .catch(() => false);
+  if (!hasHook) {
+    await execFileAsync(binaryPath, ['-t', 'nat', '-I', 'POSTROUTING', '1', '-j', GW_NAT_CHAIN]);
+  }
+
+  for (const gwIface of gatewayInterfaces) {
+    await execFileAsync(binaryPath, ['-t', 'nat', '-A', GW_NAT_CHAIN, '-o', gwIface, '-j', 'MASQUERADE']);
+  }
+}
+
+async function flushIpRulesByPref(ipPath: string, familyFlag: '-4' | '-6', pref: number): Promise<void> {
+  for (let attempt = 0; attempt < 256; attempt += 1) {
+    const removed = await execFileAsync(ipPath, [familyFlag, 'rule', 'del', 'pref', String(pref)])
+      .then(() => true)
+      .catch(() => false);
+    if (!removed) break;
+  }
+}
+
+async function applyGatewayPolicyRouting(
+  ipPath: string,
+  iface: string,
+  ipv6Active: boolean,
+  bindings: GatewayRoutingBinding[]
+): Promise<void> {
+  await flushIpRulesByPref(ipPath, '-4', PBR_SUPPRESS_PREF);
+  await flushIpRulesByPref(ipPath, '-4', PBR_GATEWAY_PREF);
+  if (ipv6Active) {
+    await flushIpRulesByPref(ipPath, '-6', PBR_SUPPRESS_PREF);
+    await flushIpRulesByPref(ipPath, '-6', PBR_GATEWAY_PREF);
+  }
+
+  if (bindings.length === 0) return;
+
+  // Priority 1: Always route specific internal subnets (VPN, delegated subnets, local LANs) via main
+  await execFileAsync(ipPath, [
+    '-4',
+    'rule',
+    'add',
+    'pref',
+    String(PBR_SUPPRESS_PREF),
+    'lookup',
+    'main',
+    'suppress_prefixlength',
+    '0',
+  ]);
+  if (ipv6Active) {
+    await execFileAsync(ipPath, [
+      '-6',
+      'rule',
+      'add',
+      'pref',
+      String(PBR_SUPPRESS_PREF),
+      'lookup',
+      'main',
+      'suppress_prefixlength',
+      '0',
+    ]).catch(() => undefined);
+  }
+
+  // Priority 2: Send Internet-bound traffic of assigned clients into their gateway routing table
+  for (const binding of bindings) {
+    const tableStr = String(binding.routingTable);
+    const linkUp = await execFileAsync(ipPath, ['link', 'show', 'dev', binding.interfaceName])
+      .then(() => true)
+      .catch(() => false);
+
+    if (linkUp) {
+      await execFileAsync(ipPath, [
+        '-4',
+        'route',
+        'replace',
+        'default',
+        'dev',
+        binding.interfaceName,
+        'table',
+        tableStr,
+      ]).catch(() => undefined);
+
+      if (ipv6Active && binding.ipv6Sources.length > 0) {
+        await execFileAsync(ipPath, [
+          '-6',
+          'route',
+          'replace',
+          'default',
+          'dev',
+          binding.interfaceName,
+          'table',
+          tableStr,
+        ]).catch(() => undefined);
+      }
+    }
+
+    for (const s4 of binding.ipv4Sources) {
+      await execFileAsync(ipPath, [
+        '-4',
+        'rule',
+        'add',
+        'pref',
+        String(PBR_GATEWAY_PREF),
+        'iif',
+        iface,
+        'from',
+        s4,
+        'lookup',
+        tableStr,
+      ]);
+    }
+
+    if (ipv6Active) {
+      for (const s6 of binding.ipv6Sources) {
+        await execFileAsync(ipPath, [
+          '-6',
+          'rule',
+          'add',
+          'pref',
+          String(PBR_GATEWAY_PREF),
+          'iif',
+          iface,
+          'from',
+          s6,
+          'lookup',
+          tableStr,
+        ]).catch(() => undefined);
+      }
+    }
   }
 }
 
@@ -398,14 +732,30 @@ export async function applyFirewallRuntime(
     return { applied: false, runtimeAvailable: false, script: plan.script };
   }
 
+  const hookIfaces = dedupe([iface, ...plan.gatewayInterfaces]);
+
   try {
-    await applyTableRules(iptablesPath, iface, plan.ipv4Rules);
+    await applyTableRules(iptablesPath, hookIfaces, plan.ipv4Rules);
+    await applyGatewayNatChain(iptablesPath, plan.gatewayInterfaces);
+
     if (db.serverSettings.ipv6Enabled) {
       const ip6tablesPath = resolveBinaryPath('ip6tables');
       if (ip6tablesPath) {
-        await applyTableRules(ip6tablesPath, iface, plan.ipv6Rules);
+        await applyTableRules(ip6tablesPath, hookIfaces, plan.ipv6Rules);
+        await applyGatewayNatChain(ip6tablesPath, plan.gatewayInterfaces);
       }
     }
+
+    const ipPath = resolveBinaryPath('ip');
+    if (ipPath) {
+      await applyGatewayPolicyRouting(
+        ipPath,
+        iface,
+        Boolean(db.serverSettings.ipv6Enabled),
+        plan.gatewayBindings
+      );
+    }
+
     return { applied: true, runtimeAvailable: true, script: plan.script };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -413,3 +763,4 @@ export async function applyFirewallRuntime(
     return { applied: false, runtimeAvailable: true, script: plan.script, error: msg };
   }
 }
+

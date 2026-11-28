@@ -2,13 +2,22 @@
 <html lang="de">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>WireGate — WireGuard SSO &amp; Nutzerverwaltung</title>
     <meta name="description" content="WireGuard VPN Control Plane mit SSO-Authentifizierung, Rollenverwaltung (Admin &amp; User) und konfigurierbaren Verbindungslimits." />
     <meta property="og:title" content="WireGate — WireGuard SSO &amp; Nutzerverwaltung" />
     <meta property="og:description" content="WireGuard VPN Control Plane mit SSO-Authentifizierung, Rollenverwaltung (Admin &amp; User) und konfigurierbaren Verbindungslimits." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta id="wiregate-theme-color" name="theme-color" content="#f8fafc" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="WireGate" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <script>
       (function () {
         try {
@@ -18,12 +27,15 @@
             (pref !== 'light' &&
               window.matchMedia &&
               window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var metaTheme = document.getElementById('wiregate-theme-color');
           if (isDark) {
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
+            if (metaTheme) metaTheme.setAttribute('content', '#020617');
           } else {
             document.documentElement.classList.remove('dark');
             document.documentElement.style.colorScheme = 'light';
+            if (metaTheme) metaTheme.setAttribute('content', '#f8fafc');
           }
         } catch (e) {}
       })();

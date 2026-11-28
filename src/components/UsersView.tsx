@@ -3,6 +3,7 @@ import {
   Check,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   ShieldCheck,
   Trash2,
@@ -11,14 +12,16 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
-import type {
-  PermissionKey,
-  ServerSettings,
-  UserGroup,
-  UserInvite,
-  UserProfile,
-  UserRole,
-  UserStatus,
+import {
+  GATEWAY_DIRECT_OVERRIDE,
+  type InternetGatewaySummary,
+  type PermissionKey,
+  type ServerSettings,
+  type UserGroup,
+  type UserInvite,
+  type UserProfile,
+  type UserRole,
+  type UserStatus,
 } from '../types/wireguard';
 import { GroupsManager } from './GroupsManager';
 
@@ -26,6 +29,7 @@ interface UsersViewProps {
   users: UserProfile[];
   invites: UserInvite[];
   groups: UserGroup[];
+  gateways?: InternetGatewaySummary[];
   currentUser: UserProfile;
   server: ServerSettings;
   defaultLimit: number;
@@ -41,6 +45,7 @@ interface UsersViewProps {
       groupId?: string;
       status?: UserStatus;
       newPassword?: string;
+      internetGatewayId?: string | null;
     }
   ) => Promise<void>;
   onCreateLocalUser: (input: {
@@ -49,6 +54,7 @@ interface UsersViewProps {
     password: string;
     role?: UserRole;
     groupId?: string;
+    internetGatewayId?: string | null;
   }) => Promise<void>;
   onDeleteUser: (user: UserProfile) => Promise<void>;
   onCreateInvite: (input: {
@@ -64,6 +70,8 @@ interface UsersViewProps {
     maxConnections?: number | null;
     maxIpv4SubnetPrefix?: number | null;
     maxIpv6SubnetPrefix?: number | null;
+    internetGatewayId?: string | null;
+    allowedInternetGatewayIds?: string[];
   }) => Promise<void>;
   onUpdateGroup: (
     id: string,
@@ -74,6 +82,8 @@ interface UsersViewProps {
       maxConnections?: number | null;
       maxIpv4SubnetPrefix?: number | null;
       maxIpv6SubnetPrefix?: number | null;
+      internetGatewayId?: string | null;
+      allowedInternetGatewayIds?: string[];
     }
   ) => Promise<void>;
   onDeleteGroup: (id: string) => Promise<void>;
@@ -83,6 +93,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   users,
   invites,
   groups,
+  gateways = [],
   currentUser,
   server,
   defaultLimit,
@@ -157,9 +168,15 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const [localPassword, setLocalPassword] = useState('');
   const [showLocalPassword, setShowLocalPassword] = useState(false);
   const [localGroupId, setLocalGroupId] = useState<string>(defaultGroupId);
+  const [localGatewayId, setLocalGatewayId] = useState<string>('');
   const [creatingLocal, setCreatingLocal] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+
+  const gatewayMap = useMemo(
+    () => new Map(gateways.map((g) => [g.id, g])),
+    [gateways]
+  );
 
   // SSO invite form
   const [inviteEmail, setInviteEmail] = useState('');
@@ -237,12 +254,14 @@ export const UsersView: React.FC<UsersViewProps> = ({
         password: localPassword,
         groupId: localGroupId,
         role: isSelectedAdmin ? 'admin' : 'user',
+        internetGatewayId: localGatewayId || null,
       });
       setLocalSuccess(t('users.successLocalCreated', { name: localName.trim() }));
       setLocalName('');
       setLocalEmail('');
       setLocalPassword('');
       setLocalGroupId(defaultGroupId);
+      setLocalGatewayId('');
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : t('users.errLocalCreate'));
     } finally {
@@ -282,6 +301,20 @@ export const UsersView: React.FC<UsersViewProps> = ({
         groupId: nextGroupId,
         role: nextGroupId === 'admin' ? 'admin' : 'user',
         status: user.status,
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('users.errUpdate'));
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleUserGatewayChange = async (user: UserProfile, nextGatewayId: string) => {
+    setBusyUid(user.uid);
+    setActionError(null);
+    try {
+      await onUpdateUser(user, {
+        internetGatewayId: nextGatewayId || null,
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('users.errUpdate'));
@@ -384,6 +417,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       {sectionTab === 'groups' && canManageGroups ? (
         <GroupsManager
           groups={groups}
+          gateways={gateways}
           currentUser={currentUser}
           server={server}
           defaultLimit={defaultLimit}
@@ -592,6 +626,33 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {gateways.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                    <label
+                      htmlFor="local-gateway"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <span>{t('users.gatewayLabel')}</span>
+                    </label>
+                    <select
+                      id="local-gateway"
+                      value={localGatewayId}
+                      onChange={(e) => setLocalGatewayId(e.target.value)}
+                      className="sm:max-w-xs w-full px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-700 dark:focus:border-emerald-500"
+                    >
+                      <option value="">{t('users.gatewayInheritGroup')}</option>
+                      <option value={GATEWAY_DIRECT_OVERRIDE}>{t('users.gatewayDirectServer')}</option>
+                      {gateways.map((gw) => (
+                        <option key={gw.id} value={gw.id}>
+                          {gw.name} ({gw.interfaceName})
+                          {!gw.enabled ? ` — ${t('gateways.statusDisabled')}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 {groupMap.get(localGroupId) && (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -836,6 +897,36 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             {userGroup && (
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                                 {describeGroupPolicy(userGroup)}
+                              </div>
+                            )}
+                            {gateways.length > 0 && (
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                <select
+                                  value={user.internetGatewayId || ''}
+                                  disabled={isBusy || isProtectedTarget}
+                                  onChange={(e) => void handleUserGatewayChange(user, e.target.value)}
+                                  aria-label={t('users.gatewayAria', { name: user.displayName })}
+                                  className="px-2 py-1 text-[11px] font-medium border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 disabled:opacity-50 focus:outline-none focus:border-emerald-700 dark:focus:border-emerald-500"
+                                >
+                                  <option value="">
+                                    {userGroup?.internetGatewayId &&
+                                    gatewayMap.get(userGroup.internetGatewayId)
+                                      ? t('users.gatewayInheritNamed', {
+                                          name: gatewayMap.get(userGroup.internetGatewayId)!.name,
+                                        })
+                                      : t('users.gatewayInheritGroup')}
+                                  </option>
+                                  <option value={GATEWAY_DIRECT_OVERRIDE}>
+                                    {t('users.gatewayDirectServer')}
+                                  </option>
+                                  {gateways.map((gw) => (
+                                    <option key={gw.id} value={gw.id}>
+                                      {gw.name}
+                                      {!gw.enabled ? ` (${t('gateways.statusDisabled')})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
                             )}
                           </div>

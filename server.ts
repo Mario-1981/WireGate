@@ -10,11 +10,14 @@ import {
   ALL_PERMISSIONS,
   DEFAULT_ADMIN_GROUP_ID,
   DEFAULT_USER_GROUP_ID,
+  GATEWAY_DIRECT_OVERRIDE,
+  allocateInternetGatewaySlot,
   allocateNextIpv4Subnet,
   allocateNextIpv6Subnet,
   appendAuditLog,
   buildNatHooks,
   canUserUseApi,
+  clearGatewayReferences,
   closeDatabaseConnections,
   computeClientIpv4,
   computeClientIpv6,
@@ -43,9 +46,12 @@ import {
   parseIpv4SubnetList,
   parseIpv6SubnetList,
   renderClientWireGuardConfig,
+  resolveEffectiveInternetGateway,
   resolveUserGroup,
+  sanitizeAllowedGatewayIds,
   sanitizeImprintUrl,
   sanitizePermissions,
+  sanitizeWanInterfaceName,
   saveDb,
   saveMariaDbSettings,
   signSessionToken,
@@ -53,8 +59,11 @@ import {
   testMariaDbSettings,
   toPublicApiToken,
   toPublicGroup,
+  toPublicInternetGateway,
+  toPublicInternetGatewaySummary,
   toPublicUser,
   userHasPermission,
+  validateGatewayAssignment,
   validateIpv4ClientSubnetCidr,
   validateIpv4DelegationPoolCidr,
   validateIpv6ClientSubnetCidr,
@@ -65,27 +74,33 @@ import {
   type DatabaseEngine,
   type PermissionKey,
   type StoredApiToken,
+  type StoredClient,
   type StoredFirewallRule,
+  type StoredInternetGateway,
   type StoredUser,
   type StoredUserGroup,
   type UserRole,
   type UserStatus,
+  type WireGateDatabase,
 } from './server/store.ts';
 import {
   applyFirewallRuntime,
   compileFirewallPlan,
+  compileGatewayRoutingScript,
   isFirewallRuntimeAvailable,
   isValidIpCidr,
   validatePortsSpec,
 } from './server/firewall.ts';
 import {
   bootAndWatchWireGuardService,
+  getGatewayRuntimeStatuses,
   getWireGuardRuntimeStatus,
   restartWireGuardService,
   startWireGuardService,
   stopWireGuardService,
   stopWireGuardWatchdog,
   syncWireGuardRuntime,
+  teardownGatewayInterface,
   type WireGuardControlAction,
 } from './server/wgRuntime.ts';
 import { applyParsedWgConfToDb, parseWgServerConf } from './server/wgImport.ts';
@@ -1220,6 +1235,26 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const enrichClientWithGateway = (db: WireGateDatabase, client: StoredClient) => {
+    const effective = resolveEffectiveInternetGateway(db, client);
+    return {
+      ...client,
+      internetGatewayId: client.internetGatewayId || null,
+      effectiveInternetGatewayId: effective.gatewayId,
+      effectiveInternetGatewayName: effective.gatewayName,
+      effectiveInternetGatewaySource: effective.source,
+    };
+  };
+
+  const canManageGateways = (db: WireGateDatabase, actor: StoredUser): boolean =>
+    userHasPermission(db, actor, 'server.manage') ||
+    userHasPermission(db, actor, 'firewall.manage');
+
+  const canAssignClientGateway = (db: WireGateDatabase, actor: StoredUser): boolean =>
+    userHasPermission(db, actor, 'clients.manage_all') ||
+    userHasPermission(db, actor, 'firewall.manage') ||
+    userHasPermission(db, actor, 'server.manage');
+
   // WireGuard Clients API
   app.get('/api/clients', requireAuth, (req, res) => {
     const db = loadDb();
@@ -1230,10 +1265,11 @@ async function startServer() {
       userHasPermission(db, actor, 'firewall.manage') ||
       userHasPermission(db, actor, 'server.manage');
     const scope = req.query.scope === 'all' && canViewAllClients ? 'all' : 'mine';
-    const clients =
+    const rawClients =
       scope === 'all'
         ? db.clients
         : db.clients.filter((c) => c.ownerId === actor.uid);
+    const clients = rawClients.map((c) => enrichClientWithGateway(db, c));
     res.json({ clients });
   });
 
@@ -1265,6 +1301,7 @@ async function startServer() {
       persistentKeepalive,
       usePresharedKey,
       notes,
+      internetGatewayId,
       ipv4RoutedSubnets,
       assignIpv4Subnet,
       ipv4SubnetPrefixLength,
@@ -1279,6 +1316,7 @@ async function startServer() {
       persistentKeepalive?: number;
       usePresharedKey?: boolean;
       notes?: string;
+      internetGatewayId?: string | null;
       ipv4RoutedSubnets?: string;
       assignIpv4Subnet?: boolean;
       ipv4SubnetPrefixLength?: number;
@@ -1305,6 +1343,52 @@ async function startServer() {
 
     const ownerGroup = resolveUserGroup(db, owner);
     const actorGroup = resolveUserGroup(db, actor);
+
+    let resolvedGatewayId: string | null = null;
+    if (internetGatewayId !== undefined && internetGatewayId !== null && internetGatewayId !== '') {
+      if (canAssignClientGateway(db, actor)) {
+        const gwCheck = validateGatewayAssignment(db, internetGatewayId, {
+          allowDirectOverride: true,
+        });
+        if (!gwCheck.valid) {
+          res.status(400).json({ error: gwCheck.error });
+          return;
+        }
+        resolvedGatewayId = gwCheck.value;
+      } else if (
+        owner.uid === actor.uid &&
+        userHasPermission(db, actor, 'gateways.select_own')
+      ) {
+        const trimmedGwId = typeof internetGatewayId === 'string' ? internetGatewayId.trim() : '';
+        if (!trimmedGwId || trimmedGwId === GATEWAY_DIRECT_OVERRIDE) {
+          res.status(403).json({
+            error: 'Du kannst nur ein für deine Gruppe freigegebenes Internet-Gateway auswählen.',
+          });
+          return;
+        }
+        const allowedIds = sanitizeAllowedGatewayIds(db, actorGroup.allowedInternetGatewayIds);
+        if (!allowedIds.includes(trimmedGwId)) {
+          res.status(403).json({
+            error: 'Dieses Internet-Gateway ist für deine Benutzergruppe nicht zur Selbstauswahl freigegeben.',
+          });
+          return;
+        }
+        const targetGw = (db.internetGateways || []).find((g) => g.id === trimmedGwId);
+        if (!targetGw || !targetGw.enabled) {
+          res.status(400).json({
+            error: 'Das ausgewählte Internet-Gateway ist derzeit deaktiviert oder nicht verfügbar.',
+          });
+          return;
+        }
+        resolvedGatewayId = targetGw.id;
+      } else {
+        res.status(403).json({
+          error: 'Du hast keine Berechtigung, ein Internet-Gateway für diesen VPN-Client auszuwählen.',
+        });
+        return;
+      }
+    }
+
     const currentOwnerCount = db.clients.filter((c) => c.ownerId === owner.uid).length;
     if (
       !canManageAll &&
@@ -1572,6 +1656,7 @@ async function startServer() {
         )
       ),
       notes: (typeof notes === 'string' ? notes : '').trim().slice(0, 240),
+      internetGatewayId: resolvedGatewayId,
       transferRx: 0,
       transferTx: 0,
       createdAt: now,
@@ -1598,14 +1683,15 @@ async function startServer() {
     saveDb(db);
     void syncWireGuardRuntime(db);
 
+    const enrichedClient = enrichClientWithGateway(db, client);
     if (source === 'api') {
       res.status(201).json({
-        client,
+        client: enrichedClient,
         config: renderClientWireGuardConfig(client, db.serverSettings),
       });
       return;
     }
-    res.status(201).json({ client });
+    res.status(201).json({ client: enrichedClient });
   };
 
   app.post('/api/clients', requireAuth, handleCreateClient('ui'));
@@ -1624,11 +1710,13 @@ async function startServer() {
     }
     const canManageAll = userHasPermission(db, actor, 'clients.manage_all');
     const canManageOwn = canManageAll || userHasPermission(db, actor, 'clients.manage_own');
+    const canSelectOwnGateway = userHasPermission(db, actor, 'gateways.select_own');
     const canRequestSubnets =
       canManageAll || userHasPermission(db, actor, 'subnets.request_own');
 
+    const gatewayOnlyMode = client.ownerId === actor.uid && !canManageOwn && canSelectOwnGateway;
     if (client.ownerId === actor.uid) {
-      if (!canManageOwn) {
+      if (!canManageOwn && !canSelectOwnGateway) {
         res.status(403).json({ error: 'Keine Berechtigung zum Bearbeiten eigener Clients.' });
         return;
       }
@@ -1646,6 +1734,7 @@ async function startServer() {
       dns,
       persistentKeepalive,
       notes,
+      internetGatewayId,
       regenerateKeys,
       ipv4RoutedSubnets,
       assignIpv4Subnet,
@@ -1664,6 +1753,7 @@ async function startServer() {
       dns?: string;
       persistentKeepalive?: number;
       notes?: string;
+      internetGatewayId?: string | null;
       regenerateKeys?: boolean;
       ipv4RoutedSubnets?: string;
       assignIpv4Subnet?: boolean;
@@ -1674,6 +1764,87 @@ async function startServer() {
       ipv6SubnetPrefixLength?: number;
       clearIpv6Subnets?: boolean;
     };
+
+    if (gatewayOnlyMode) {
+      const hasOtherFields =
+        name !== undefined ||
+        enabled !== undefined ||
+        ownerId !== undefined ||
+        targetUid !== undefined ||
+        allowedIPs !== undefined ||
+        dns !== undefined ||
+        persistentKeepalive !== undefined ||
+        notes !== undefined ||
+        regenerateKeys !== undefined ||
+        ipv4RoutedSubnets !== undefined ||
+        assignIpv4Subnet !== undefined ||
+        ipv4SubnetPrefixLength !== undefined ||
+        clearIpv4Subnets !== undefined ||
+        ipv6RoutedSubnets !== undefined ||
+        assignIpv6Subnet !== undefined ||
+        ipv6SubnetPrefixLength !== undefined ||
+        clearIpv6Subnets !== undefined;
+      if (hasOtherFields || internetGatewayId === undefined) {
+        res.status(403).json({
+          error: 'Du darfst für diesen Client ausschließlich das Internet-Gateway auswählen.',
+        });
+        return;
+      }
+    }
+
+    let nextClientGatewayId: string | null | undefined = undefined;
+    if (internetGatewayId !== undefined) {
+      const normalizedIncoming =
+        internetGatewayId === null || internetGatewayId === '' ? null : String(internetGatewayId).trim();
+      const currentVal = client.internetGatewayId || null;
+      if (normalizedIncoming !== currentVal) {
+        if (canAssignClientGateway(db, actor)) {
+          const gwCheck = validateGatewayAssignment(db, normalizedIncoming, {
+            allowDirectOverride: true,
+          });
+          if (!gwCheck.valid) {
+            res.status(400).json({ error: gwCheck.error });
+            return;
+          }
+          nextClientGatewayId = gwCheck.value;
+        } else if (
+          client.ownerId === actor.uid &&
+          userHasPermission(db, actor, 'gateways.select_own')
+        ) {
+          if (normalizedIncoming === null) {
+            nextClientGatewayId = null;
+          } else if (normalizedIncoming === GATEWAY_DIRECT_OVERRIDE) {
+            res.status(403).json({
+              error: 'Direkt-Überschreibung ist nur Administratoren vorbehalten.',
+            });
+            return;
+          } else {
+            const actorSelfGroup = resolveUserGroup(db, actor);
+            const allowedIds = sanitizeAllowedGatewayIds(db, actorSelfGroup.allowedInternetGatewayIds);
+            if (!allowedIds.includes(normalizedIncoming)) {
+              res.status(403).json({
+                error:
+                  'Dieses Internet-Gateway ist für deine Benutzergruppe nicht zur Selbstauswahl freigegeben.',
+              });
+              return;
+            }
+            const targetGw = (db.internetGateways || []).find((g) => g.id === normalizedIncoming);
+            if (!targetGw || !targetGw.enabled) {
+              res.status(400).json({
+                error: 'Das ausgewählte Internet-Gateway ist derzeit deaktiviert oder nicht verfügbar.',
+              });
+              return;
+            }
+            nextClientGatewayId = targetGw.id;
+          }
+        } else {
+          res.status(403).json({
+            error: 'Du hast keine Berechtigung, das Internet-Gateway dieses Clients zu ändern.',
+          });
+          return;
+        }
+      }
+    }
 
     const requestedOwnerId =
       typeof ownerId === 'string' && ownerId.trim()
@@ -1934,6 +2105,7 @@ async function startServer() {
       client.persistentKeepalive = Math.max(0, Math.min(300, Math.round(persistentKeepalive)));
     }
     if (typeof notes === 'string') client.notes = notes.trim().slice(0, 240);
+    if (nextClientGatewayId !== undefined) client.internetGatewayId = nextClientGatewayId;
 
     if (regenerateKeys) {
       const next = generateKeypair();
@@ -1989,14 +2161,15 @@ async function startServer() {
     saveDb(db);
     void syncWireGuardRuntime(db);
 
+    const enrichedClient = enrichClientWithGateway(db, client);
     if (source === 'api') {
       res.json({
-        client,
+        client: enrichedClient,
         config: renderClientWireGuardConfig(client, db.serverSettings),
       });
       return;
     }
-    res.json({ client });
+    res.json({ client: enrichedClient });
   };
 
   app.patch('/api/clients/:id', requireAuth, handleUpdateClient('ui'));
@@ -2070,6 +2243,8 @@ async function startServer() {
       maxConnections,
       maxIpv4SubnetPrefix,
       maxIpv6SubnetPrefix,
+      internetGatewayId,
+      allowedInternetGatewayIds,
     } = req.body as {
       name?: string;
       description?: string;
@@ -2077,7 +2252,24 @@ async function startServer() {
       maxConnections?: number | null;
       maxIpv4SubnetPrefix?: number | null;
       maxIpv6SubnetPrefix?: number | null;
+      internetGatewayId?: string | null;
+      allowedInternetGatewayIds?: unknown;
     };
+
+    const groupGwCheck = validateGatewayAssignment(db, internetGatewayId, {
+      allowDirectOverride: false,
+    });
+    if (!groupGwCheck.valid) {
+      res.status(400).json({ error: groupGwCheck.error });
+      return;
+    }
+    if (
+      allowedInternetGatewayIds !== undefined &&
+      !Array.isArray(allowedInternetGatewayIds)
+    ) {
+      res.status(400).json({ error: 'Ungültige Liste freigegebener Internet-Gateways.' });
+      return;
+    }
 
     const cleanName = (name || '').trim().slice(0, 60);
     const cleanDesc = (description || '').trim().slice(0, 240);
@@ -2138,6 +2330,10 @@ async function startServer() {
     }
 
     const sanitizedPerms = sanitizePermissions(permissions);
+    const sanitizedAllowedGateways = sanitizedPerms.includes('gateways.select_own')
+      ? sanitizeAllowedGatewayIds(db, allowedInternetGatewayIds)
+      : [];
+
     if (!isAdminUser(actor)) {
       const actorPermSet = new Set(getUserPermissions(db, actor));
       const actorGroup = resolveUserGroup(db, actor);
@@ -2148,6 +2344,33 @@ async function startServer() {
             'Du kannst keine Berechtigungen vergeben, die deine eigene Gruppe nicht besitzt.',
         });
         return;
+      }
+      const actorCanAssignAllGateways =
+        actorPermSet.has('clients.manage_all') ||
+        actorPermSet.has('firewall.manage') ||
+        actorPermSet.has('server.manage');
+      if (!actorCanAssignAllGateways) {
+        const actorAllowedSet = new Set(
+          sanitizeAllowedGatewayIds(db, actorGroup.allowedInternetGatewayIds)
+        );
+        if (sanitizedAllowedGateways.some((gwId) => !actorAllowedSet.has(gwId))) {
+          res.status(403).json({
+            error:
+              'Du kannst nur Internet-Gateways freigeben, die deiner eigenen Gruppe zugeteilt sind.',
+          });
+          return;
+        }
+        if (
+          groupGwCheck.value &&
+          groupGwCheck.value !== actorGroup.internetGatewayId &&
+          !actorAllowedSet.has(groupGwCheck.value)
+        ) {
+          res.status(403).json({
+            error:
+              'Du kannst kein Standard-Internet-Gateway vergeben, das deiner eigenen Gruppe nicht zugeteilt ist.',
+          });
+          return;
+        }
       }
       if (
         actorGroup.maxConnections !== null &&
@@ -2204,6 +2427,8 @@ async function startServer() {
       maxConnections: parsedMaxConnections,
       maxIpv4SubnetPrefix: parsedMaxV4,
       maxIpv6SubnetPrefix: parsedMaxV6,
+      internetGatewayId: groupGwCheck.value,
+      allowedInternetGatewayIds: sanitizedAllowedGateways,
       createdAt: now,
       updatedAt: now,
     };
@@ -2219,6 +2444,10 @@ async function startServer() {
         newGroup.maxConnections === null ? 'unbegrenzt' : newGroup.maxConnections
       }${newGroup.maxIpv4SubnetPrefix ? `, max v4=/${newGroup.maxIpv4SubnetPrefix}` : ''}${
         newGroup.maxIpv6SubnetPrefix ? `, max v6=/${newGroup.maxIpv6SubnetPrefix}` : ''
+      }${
+        newGroup.allowedInternetGatewayIds && newGroup.allowedInternetGatewayIds.length > 0
+          ? `, Gateway-Selbstauswahl: ${newGroup.allowedInternetGatewayIds.length}`
+          : ''
       })`
     );
     saveDb(db);
@@ -2248,6 +2477,8 @@ async function startServer() {
       maxConnections,
       maxIpv4SubnetPrefix,
       maxIpv6SubnetPrefix,
+      internetGatewayId,
+      allowedInternetGatewayIds,
     } = req.body as {
       name?: string;
       description?: string;
@@ -2255,7 +2486,30 @@ async function startServer() {
       maxConnections?: number | null;
       maxIpv4SubnetPrefix?: number | null;
       maxIpv6SubnetPrefix?: number | null;
+      internetGatewayId?: string | null;
+      allowedInternetGatewayIds?: unknown;
     };
+
+    let nextGroupGatewayId: string | null | undefined = undefined;
+    if (internetGatewayId !== undefined) {
+      const gwCheck = validateGatewayAssignment(db, internetGatewayId, {
+        allowDirectOverride: false,
+      });
+      if (!gwCheck.valid) {
+        res.status(400).json({ error: gwCheck.error });
+        return;
+      }
+      nextGroupGatewayId = gwCheck.value;
+    }
+
+    let nextAllowedGatewayIds: string[] | undefined = undefined;
+    if (allowedInternetGatewayIds !== undefined) {
+      if (!Array.isArray(allowedInternetGatewayIds)) {
+        res.status(400).json({ error: 'Ungültige Liste freigegebener Internet-Gateways.' });
+        return;
+      }
+      nextAllowedGatewayIds = sanitizeAllowedGatewayIds(db, allowedInternetGatewayIds);
+    }
 
     const poolRange = parseIpv4CidrRange(db.serverSettings.ipv4DelegationPrefix || '10.100.0.0/16');
     const poolMinPrefix = Math.max(16, poolRange?.prefix ?? 16);
@@ -2336,6 +2590,44 @@ async function startServer() {
           res.status(403).json({
             error:
               'Du kannst keine Berechtigungen vergeben, die deine eigene Gruppe nicht besitzt.',
+          });
+          return;
+        }
+      }
+      const actorCanAssignAllGateways =
+        actorPermSet.has('clients.manage_all') ||
+        actorPermSet.has('firewall.manage') ||
+        actorPermSet.has('server.manage');
+      if (!actorCanAssignAllGateways) {
+        const actorAllowedSet = new Set(
+          sanitizeAllowedGatewayIds(db, actorGroup.allowedInternetGatewayIds)
+        );
+        const existingAllowed = sanitizeAllowedGatewayIds(db, group.allowedInternetGatewayIds);
+        if (existingAllowed.some((gwId) => !actorAllowedSet.has(gwId))) {
+          res.status(403).json({
+            error:
+              'Du kannst keine Benutzergruppe bearbeiten, die weitergehende Internet-Gateways freigegeben hat als deine eigene Gruppe.',
+          });
+          return;
+        }
+        if (
+          nextAllowedGatewayIds !== undefined &&
+          nextAllowedGatewayIds.some((gwId) => !actorAllowedSet.has(gwId))
+        ) {
+          res.status(403).json({
+            error:
+              'Du kannst nur Internet-Gateways freigeben, die deiner eigenen Gruppe zugeteilt sind.',
+          });
+          return;
+        }
+        if (
+          nextGroupGatewayId &&
+          nextGroupGatewayId !== actorGroup.internetGatewayId &&
+          !actorAllowedSet.has(nextGroupGatewayId)
+        ) {
+          res.status(403).json({
+            error:
+              'Du kannst kein Standard-Internet-Gateway vergeben, das deiner eigenen Gruppe nicht zugeteilt ist.',
           });
           return;
         }
@@ -2428,6 +2720,16 @@ async function startServer() {
     if (nextMaxV6 !== undefined) {
       group.maxIpv6SubnetPrefix = nextMaxV6;
     }
+    let gatewayChanged = false;
+    if (nextGroupGatewayId !== undefined && nextGroupGatewayId !== (group.internetGatewayId || null)) {
+      group.internetGatewayId = nextGroupGatewayId;
+      gatewayChanged = true;
+    }
+    if (!group.permissions.includes('gateways.select_own')) {
+      group.allowedInternetGatewayIds = [];
+    } else if (nextAllowedGatewayIds !== undefined) {
+      group.allowedInternetGatewayIds = nextAllowedGatewayIds;
+    }
 
     group.updatedAt = new Date().toISOString();
     appendAuditLog(
@@ -2440,9 +2742,16 @@ async function startServer() {
         group.maxConnections === null ? 'unbegrenzt' : group.maxConnections
       }${group.maxIpv4SubnetPrefix ? `, max v4=/${group.maxIpv4SubnetPrefix}` : ''}${
         group.maxIpv6SubnetPrefix ? `, max v6=/${group.maxIpv6SubnetPrefix}` : ''
+      }${
+        group.allowedInternetGatewayIds && group.allowedInternetGatewayIds.length > 0
+          ? `, Gateway-Selbstauswahl: ${group.allowedInternetGatewayIds.length}`
+          : ''
       })`
     );
     saveDb(db);
+    if (gatewayChanged) {
+      void applyFirewallRuntime(db);
+    }
     res.json({ group: toPublicGroup(db, group) });
   });
 
@@ -2538,13 +2847,23 @@ async function startServer() {
       password,
       role,
       groupId,
+      internetGatewayId,
     } = req.body as {
       displayName?: string;
       email?: string;
       password?: string;
       role?: UserRole;
       groupId?: string;
+      internetGatewayId?: string | null;
     };
+
+    const newUserGwCheck = validateGatewayAssignment(db, internetGatewayId, {
+      allowDirectOverride: true,
+    });
+    if (!newUserGwCheck.valid) {
+      res.status(400).json({ error: newUserGwCheck.error });
+      return;
+    }
 
     const cleanName = (displayName || '').trim().slice(0, 100);
     const cleanEmail = (email || '').trim().toLowerCase();
@@ -2603,6 +2922,7 @@ async function startServer() {
       groupId: targetGroup.id,
       status: 'active',
       maxConnections: targetGroup.maxConnections ?? db.serverSettings.defaultConnectionLimit,
+      internetGatewayId: newUserGwCheck.value,
       ssoProvider: 'local',
       passwordHash: hash,
       passwordSalt: salt,
@@ -2647,12 +2967,26 @@ async function startServer() {
       groupId,
       status,
       newPassword,
+      internetGatewayId,
     } = req.body as {
       role?: UserRole;
       groupId?: string;
       status?: UserStatus;
       newPassword?: string;
+      internetGatewayId?: string | null;
     };
+
+    let nextUserGatewayId: string | null | undefined = undefined;
+    if (internetGatewayId !== undefined) {
+      const gwCheck = validateGatewayAssignment(db, internetGatewayId, {
+        allowDirectOverride: true,
+      });
+      if (!gwCheck.valid) {
+        res.status(400).json({ error: gwCheck.error });
+        return;
+      }
+      nextUserGatewayId = gwCheck.value;
+    }
 
     let nextGroup: StoredUserGroup | undefined;
     if (typeof groupId === 'string' && groupId.trim()) {
@@ -2723,9 +3057,17 @@ async function startServer() {
       }
     }
 
+    let routingChanged = false;
     if (nextGroup) {
+      if (target.groupId !== nextGroup.id) {
+        routingChanged = true;
+      }
       target.groupId = nextGroup.id;
       target.role = nextGroup.id === DEFAULT_ADMIN_GROUP_ID ? 'admin' : 'user';
+    }
+    if (nextUserGatewayId !== undefined && nextUserGatewayId !== (target.internetGatewayId || null)) {
+      target.internetGatewayId = nextUserGatewayId;
+      routingChanged = true;
     }
     if (status === 'active' || status === 'suspended') target.status = status;
     if (typeof newPassword === 'string' && newPassword.length > 0) {
@@ -2756,6 +3098,9 @@ async function startServer() {
       `${target.email}: Gruppe=${activeGroup.name}, Status=${target.status}`
     );
     saveDb(db);
+    if (routingChanged) {
+      void applyFirewallRuntime(db);
+    }
     res.json({ user: toPublicUser(db, target) });
   });
 
@@ -3883,6 +4228,455 @@ async function startServer() {
     });
   });
 
+  // ============================================================================
+  // Internet Gateways (Exit Nodes) Management API
+  // ============================================================================
+  app.get('/api/gateways', requireAuth, (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (actor.status !== 'active') {
+      res.status(403).json({ error: 'Dein Konto ist gesperrt.' });
+      return;
+    }
+    const allGateways = db.internetGateways || [];
+    const canSeeAll =
+      isAdminUser(actor) ||
+      userHasPermission(db, actor, 'clients.manage_all') ||
+      userHasPermission(db, actor, 'firewall.manage') ||
+      userHasPermission(db, actor, 'server.manage') ||
+      userHasPermission(db, actor, 'users.manage') ||
+      userHasPermission(db, actor, 'groups.manage');
+
+    if (canSeeAll) {
+      res.json({ gateways: allGateways.map((g) => toPublicInternetGatewaySummary(g)) });
+      return;
+    }
+
+    const actorGroup = resolveUserGroup(db, actor);
+    const visibleIds = new Set<string>();
+    if (userHasPermission(db, actor, 'gateways.select_own')) {
+      for (const gwId of sanitizeAllowedGatewayIds(db, actorGroup.allowedInternetGatewayIds)) {
+        visibleIds.add(gwId);
+      }
+    }
+    if (actorGroup.internetGatewayId && actorGroup.internetGatewayId !== GATEWAY_DIRECT_OVERRIDE) {
+      visibleIds.add(actorGroup.internetGatewayId);
+    }
+    if (actor.internetGatewayId && actor.internetGatewayId !== GATEWAY_DIRECT_OVERRIDE) {
+      visibleIds.add(actor.internetGatewayId);
+    }
+    for (const c of db.clients) {
+      if (
+        c.ownerId === actor.uid &&
+        c.internetGatewayId &&
+        c.internetGatewayId !== GATEWAY_DIRECT_OVERRIDE
+      ) {
+        visibleIds.add(c.internetGatewayId);
+      }
+    }
+
+    const gateways = allGateways
+      .filter((g) => visibleIds.has(g.id))
+      .map((g) => toPublicInternetGatewaySummary(g));
+    res.json({ gateways });
+  });
+
+  app.get('/api/admin/gateways', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zur Verwaltung von Internet-Gateways.' });
+      return;
+    }
+    const runtimeByGateway = await getGatewayRuntimeStatuses(db);
+    const gateways = (db.internetGateways || []).map((gw) => ({
+      ...toPublicInternetGateway(db, gw),
+      runtime: runtimeByGateway[gw.id] || null,
+    }));
+    res.json({
+      gateways,
+      routingScript: compileGatewayRoutingScript(db),
+      runtimeEnabled: isFirewallRuntimeAvailable(),
+      directOverrideToken: GATEWAY_DIRECT_OVERRIDE,
+    });
+  });
+
+  app.post('/api/admin/gateways', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zum Anlegen von Internet-Gateways.' });
+      return;
+    }
+
+    const {
+      name,
+      description,
+      listenPort,
+      gatewayWanInterface,
+      includeMasqueradeHook,
+      mtu,
+      persistentKeepalive,
+    } = req.body as {
+      name?: string;
+      description?: string;
+      listenPort?: number | string | null;
+      gatewayWanInterface?: string;
+      includeMasqueradeHook?: boolean;
+      mtu?: number | string;
+      persistentKeepalive?: number | string;
+    };
+
+    const cleanName = (typeof name === 'string' ? name : '').trim().slice(0, 64);
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Der Gateway-Name muss mindestens 2 Zeichen lang sein.' });
+      return;
+    }
+    if ((db.internetGateways || []).some((g) => g.name.toLowerCase() === cleanName.toLowerCase())) {
+      res.status(409).json({
+        error: `Ein Internet-Gateway mit dem Namen "${cleanName}" existiert bereits.`,
+      });
+      return;
+    }
+
+    let preferredPort: number | null = null;
+    if (listenPort !== undefined && listenPort !== null && listenPort !== '') {
+      const parsedPort = Number(listenPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        res.status(400).json({ error: 'Der UDP-Port muss zwischen 1024 und 65535 liegen.' });
+        return;
+      }
+      const portUsed =
+        parsedPort === db.serverSettings.listenPort ||
+        (db.internetGateways || []).some((g) => g.listenPort === parsedPort);
+      if (portUsed) {
+        res.status(409).json({
+          error: `UDP-Port ${parsedPort} wird bereits vom WireGuard-Server oder einem anderen Gateway verwendet.`,
+        });
+        return;
+      }
+      preferredPort = parsedPort;
+    }
+
+    const slotInfo = allocateInternetGatewaySlot(db, preferredPort);
+    if (!slotInfo) {
+      res.status(409).json({
+        error: 'Maximal 50 Internet-Gateways erreicht oder kein freier UDP-Port verfügbar.',
+      });
+      return;
+    }
+
+    const cleanWan =
+      gatewayWanInterface !== undefined && gatewayWanInterface !== ''
+        ? sanitizeWanInterfaceName(gatewayWanInterface)
+        : 'eth0';
+    if (!cleanWan) {
+      res.status(400).json({
+        error: 'Ungültiger WAN-Interfacename für den entfernten Gateway-Host (z.B. eth0, ens3).',
+      });
+      return;
+    }
+
+    const parsedMtu =
+      mtu !== undefined && mtu !== ''
+        ? Math.max(1280, Math.min(1500, Math.round(Number(mtu) || db.serverSettings.mtu || 1420)))
+        : db.serverSettings.mtu || 1420;
+    const parsedKeepalive =
+      persistentKeepalive !== undefined && persistentKeepalive !== ''
+        ? Math.max(0, Math.min(300, Math.round(Number(persistentKeepalive) || 25)))
+        : 25;
+
+    const serverKeys = generateKeypair();
+    const clientKeys = generateKeypair();
+    const psk = generatePresharedKey();
+    const now = new Date().toISOString();
+
+    const gateway: StoredInternetGateway = {
+      id: generateSafeId('gw'),
+      name: cleanName,
+      description: (typeof description === 'string' ? description : '').trim().slice(0, 240),
+      enabled: true,
+      slot: slotInfo.slot,
+      interfaceName: slotInfo.interfaceName,
+      listenPort: slotInfo.listenPort,
+      routingTable: slotInfo.routingTable,
+      tunnelServerIpv4: slotInfo.tunnelServerIpv4,
+      tunnelClientIpv4: slotInfo.tunnelClientIpv4,
+      tunnelServerIpv6: slotInfo.tunnelServerIpv6,
+      tunnelClientIpv6: slotInfo.tunnelClientIpv6,
+      serverPrivateKey: serverKeys.privateKey,
+      serverPublicKey: serverKeys.publicKey,
+      clientPrivateKey: clientKeys.privateKey,
+      clientPublicKey: clientKeys.publicKey,
+      presharedKey: psk,
+      gatewayWanInterface: cleanWan,
+      includeMasqueradeHook: includeMasqueradeHook !== false,
+      mtu: parsedMtu,
+      persistentKeepalive: parsedKeepalive,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.internetGateways.push(gateway);
+    appendAuditLog(
+      db,
+      actor.uid,
+      actor.email,
+      'GATEWAY_CREATED',
+      gateway.id,
+      `Internet-Gateway "${gateway.name}" (${gateway.interfaceName}, UDP ${gateway.listenPort}, Tabelle ${gateway.routingTable}) angelegt`
+    );
+    saveDb(db);
+    await syncWireGuardRuntime(db);
+
+    const runtimeByGateway = await getGatewayRuntimeStatuses(db);
+    res.status(201).json({
+      gateway: {
+        ...toPublicInternetGateway(db, gateway),
+        runtime: runtimeByGateway[gateway.id] || null,
+      },
+      routingScript: compileGatewayRoutingScript(db),
+    });
+  });
+
+  app.patch('/api/admin/gateways/:id', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zum Bearbeiten von Internet-Gateways.' });
+      return;
+    }
+
+    const gateway = (db.internetGateways || []).find((g) => g.id === req.params.id);
+    if (!gateway) {
+      res.status(404).json({ error: 'Internet-Gateway nicht gefunden.' });
+      return;
+    }
+
+    const {
+      name,
+      description,
+      enabled,
+      listenPort,
+      gatewayWanInterface,
+      includeMasqueradeHook,
+      mtu,
+      persistentKeepalive,
+    } = req.body as {
+      name?: string;
+      description?: string;
+      enabled?: boolean;
+      listenPort?: number | string;
+      gatewayWanInterface?: string;
+      includeMasqueradeHook?: boolean;
+      mtu?: number | string;
+      persistentKeepalive?: number | string;
+    };
+
+    if (typeof name === 'string') {
+      const cleanName = name.trim().slice(0, 64);
+      if (cleanName.length < 2) {
+        res.status(400).json({ error: 'Der Gateway-Name muss mindestens 2 Zeichen lang sein.' });
+        return;
+      }
+      if (
+        (db.internetGateways || []).some(
+          (g) => g.id !== gateway.id && g.name.toLowerCase() === cleanName.toLowerCase()
+        )
+      ) {
+        res.status(409).json({
+          error: `Ein Internet-Gateway mit dem Namen "${cleanName}" existiert bereits.`,
+        });
+        return;
+      }
+      gateway.name = cleanName;
+    }
+
+    if (typeof description === 'string') {
+      gateway.description = description.trim().slice(0, 240);
+    }
+
+    let needsRestart = false;
+    if (listenPort !== undefined && listenPort !== '') {
+      const parsedPort = Number(listenPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        res.status(400).json({ error: 'Der UDP-Port muss zwischen 1024 und 65535 liegen.' });
+        return;
+      }
+      const portUsed =
+        parsedPort === db.serverSettings.listenPort ||
+        (db.internetGateways || []).some(
+          (g) => g.id !== gateway.id && g.listenPort === parsedPort
+        );
+      if (portUsed) {
+        res.status(409).json({
+          error: `UDP-Port ${parsedPort} wird bereits verwendet.`,
+        });
+        return;
+      }
+      if (gateway.listenPort !== parsedPort) {
+        gateway.listenPort = parsedPort;
+        needsRestart = true;
+      }
+    }
+
+    if (gatewayWanInterface !== undefined) {
+      const cleanWan = sanitizeWanInterfaceName(gatewayWanInterface);
+      if (!cleanWan) {
+        res.status(400).json({
+          error: 'Ungültiger WAN-Interfacename für den entfernten Gateway-Host.',
+        });
+        return;
+      }
+      gateway.gatewayWanInterface = cleanWan;
+    }
+
+    if (typeof includeMasqueradeHook === 'boolean') {
+      gateway.includeMasqueradeHook = includeMasqueradeHook;
+    }
+    if (mtu !== undefined && mtu !== '') {
+      const nextMtu = Math.max(1280, Math.min(1500, Math.round(Number(mtu) || 1420)));
+      if (gateway.mtu !== nextMtu) {
+        gateway.mtu = nextMtu;
+        needsRestart = true;
+      }
+    }
+    if (persistentKeepalive !== undefined && persistentKeepalive !== '') {
+      gateway.persistentKeepalive = Math.max(
+        0,
+        Math.min(300, Math.round(Number(persistentKeepalive) || 25))
+      );
+    }
+    if (typeof enabled === 'boolean') {
+      gateway.enabled = enabled;
+    }
+
+    gateway.updatedAt = new Date().toISOString();
+    appendAuditLog(
+      db,
+      actor.uid,
+      actor.email,
+      'GATEWAY_UPDATED',
+      gateway.id,
+      `Internet-Gateway "${gateway.name}" (${gateway.interfaceName}, aktiv=${gateway.enabled}, UDP ${gateway.listenPort}) aktualisiert`
+    );
+    saveDb(db);
+    await syncWireGuardRuntime(db, { fullRestart: needsRestart });
+
+    const runtimeByGateway = await getGatewayRuntimeStatuses(db);
+    res.json({
+      gateway: {
+        ...toPublicInternetGateway(db, gateway),
+        runtime: runtimeByGateway[gateway.id] || null,
+      },
+      routingScript: compileGatewayRoutingScript(db),
+    });
+  });
+
+  app.post('/api/admin/gateways/:id/rotate-keys', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zum Rotieren der Gateway-Schlüssel.' });
+      return;
+    }
+
+    const gateway = (db.internetGateways || []).find((g) => g.id === req.params.id);
+    if (!gateway) {
+      res.status(404).json({ error: 'Internet-Gateway nicht gefunden.' });
+      return;
+    }
+
+    const clientKeys = generateKeypair();
+    gateway.clientPrivateKey = clientKeys.privateKey;
+    gateway.clientPublicKey = clientKeys.publicKey;
+    gateway.presharedKey = generatePresharedKey();
+    gateway.updatedAt = new Date().toISOString();
+
+    appendAuditLog(
+      db,
+      actor.uid,
+      actor.email,
+      'GATEWAY_KEYS_ROTATED',
+      gateway.id,
+      `Schlüssel für Internet-Gateway "${gateway.name}" (${gateway.interfaceName}) rotiert`
+    );
+    saveDb(db);
+    await syncWireGuardRuntime(db);
+
+    const runtimeByGateway = await getGatewayRuntimeStatuses(db);
+    res.json({
+      gateway: {
+        ...toPublicInternetGateway(db, gateway),
+        runtime: runtimeByGateway[gateway.id] || null,
+      },
+      routingScript: compileGatewayRoutingScript(db),
+    });
+  });
+
+  app.delete('/api/admin/gateways/:id', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zum Löschen von Internet-Gateways.' });
+      return;
+    }
+
+    const idx = (db.internetGateways || []).findIndex((g) => g.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Internet-Gateway nicht gefunden.' });
+      return;
+    }
+
+    const [removed] = db.internetGateways.splice(idx, 1);
+    clearGatewayReferences(db, removed.id);
+    appendAuditLog(
+      db,
+      actor.uid,
+      actor.email,
+      'GATEWAY_DELETED',
+      removed.id,
+      `Internet-Gateway "${removed.name}" (${removed.interfaceName}) gelöscht und Zuordnungen entfernt`
+    );
+    saveDb(db);
+    await teardownGatewayInterface(removed.interfaceName);
+    await applyFirewallRuntime(db);
+
+    res.json({
+      ok: true,
+      routingScript: compileGatewayRoutingScript(db),
+    });
+  });
+
+  app.post('/api/admin/gateways/apply', requireAuth, async (req, res) => {
+    const db = loadDb();
+    const actor = (req as express.Request & { currentUser: StoredUser }).currentUser;
+    if (!canManageGateways(db, actor)) {
+      res.status(403).json({ error: 'Keine Berechtigung zum Anwenden der Gateway-Konfiguration.' });
+      return;
+    }
+
+    await syncWireGuardRuntime(db);
+    const runtimeResult = await applyFirewallRuntime(db);
+    appendAuditLog(
+      db,
+      actor.uid,
+      actor.email,
+      'GATEWAYS_APPLIED',
+      'internet-gateways',
+      `Internet-Gateway-Interfaces und Policy-Routing manuell synchronisiert (applied=${runtimeResult.applied})`
+    );
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      applied: runtimeResult.applied,
+      routingScript: compileGatewayRoutingScript(db),
+      runtimeError: runtimeResult.error,
+      runtimeEnabled: runtimeResult.runtimeAvailable,
+    });
+  });
+
   app.post('/api/admin/config-yaml/reload', requireAuth, requirePermission('settings.manage'), (_req, res) => {
     const db = loadDb();
     syncFromYamlIfChanged(db, true);
@@ -4174,7 +4968,7 @@ async function startServer() {
       const latestHandshake = live?.latestHandshake || 0;
       const connected = latestHandshake > 0 && nowSec - latestHandshake <= 180;
       return {
-        ...c,
+        ...enrichClientWithGateway(db, c),
         status: {
           connected,
           latestHandshake,
@@ -4215,7 +5009,7 @@ async function startServer() {
 
     res.json({
       client: {
-        ...client,
+        ...enrichClientWithGateway(db, client),
         status: {
           connected,
           latestHandshake,

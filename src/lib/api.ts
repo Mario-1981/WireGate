@@ -1,5 +1,6 @@
 import type {
   AdminFirewallResponse,
+  AdminGatewaysResponse,
   AdminSystemStatus,
   ApiToken,
   AuditLog,
@@ -9,6 +10,8 @@ import type {
   DatabaseStatusInfo,
   FirewallDefaultPolicy,
   FirewallRule,
+  InternetGateway,
+  InternetGatewaySummary,
   MariaDbTestResult,
   PermissionKey,
   ServerSecrets,
@@ -240,6 +243,7 @@ export async function createClient(payload: {
   persistentKeepalive: number;
   usePresharedKey: boolean;
   notes: string;
+  internetGatewayId?: string | null;
   ipv4RoutedSubnets?: string;
   assignIpv4Subnet?: boolean;
   ipv4SubnetPrefixLength?: number;
@@ -264,6 +268,7 @@ export async function updateClient(
     dns?: string;
     persistentKeepalive?: number;
     notes?: string;
+    internetGatewayId?: string | null;
     regenerateKeys?: boolean;
     ipv4RoutedSubnets?: string;
     assignIpv4Subnet?: boolean;
@@ -305,6 +310,8 @@ export async function adminCreateGroup(payload: {
   maxConnections?: number | null;
   maxIpv4SubnetPrefix?: number | null;
   maxIpv6SubnetPrefix?: number | null;
+  internetGatewayId?: string | null;
+  allowedInternetGatewayIds?: string[];
 }): Promise<UserGroup> {
   const data = await apiRequest<{ group: UserGroup }>('/api/admin/groups', {
     method: 'POST',
@@ -322,6 +329,8 @@ export async function adminUpdateGroup(
     maxConnections?: number | null;
     maxIpv4SubnetPrefix?: number | null;
     maxIpv6SubnetPrefix?: number | null;
+    internetGatewayId?: string | null;
+    allowedInternetGatewayIds?: string[];
   }
 ): Promise<UserGroup> {
   const data = await apiRequest<{ group: UserGroup }>(
@@ -347,6 +356,7 @@ export async function adminCreateLocalUser(payload: {
   password: string;
   role?: UserRole;
   groupId?: string;
+  internetGatewayId?: string | null;
 }): Promise<UserProfile> {
   const data = await apiRequest<{ user: UserProfile }>('/api/admin/users/local', {
     method: 'POST',
@@ -362,6 +372,7 @@ export async function adminUpdateUser(
     groupId?: string;
     status?: UserStatus;
     newPassword?: string;
+    internetGatewayId?: string | null;
   }
 ): Promise<UserProfile> {
   const data = await apiRequest<{ user: UserProfile }>(
@@ -625,4 +636,79 @@ export async function adminMigrateDatabase(payload: {
   }
   return data;
 }
+
+export async function fetchGatewaySummaries(): Promise<InternetGatewaySummary[]> {
+  const data = await apiRequest<{ gateways: InternetGatewaySummary[] }>('/api/gateways');
+  return data.gateways;
+}
+
+export async function adminFetchGateways(): Promise<AdminGatewaysResponse> {
+  return apiRequest<AdminGatewaysResponse>('/api/admin/gateways');
+}
+
+export async function adminCreateGateway(payload: {
+  name: string;
+  description?: string;
+  listenPort?: number | null;
+  gatewayWanInterface?: string;
+  includeMasqueradeHook?: boolean;
+  mtu?: number;
+  persistentKeepalive?: number;
+}): Promise<{ gateway: InternetGateway; routingScript: string }> {
+  return apiRequest<{ gateway: InternetGateway; routingScript: string }>('/api/admin/gateways', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminUpdateGateway(
+  id: string,
+  payload: {
+    name?: string;
+    description?: string;
+    enabled?: boolean;
+    listenPort?: number;
+    gatewayWanInterface?: string;
+    includeMasqueradeHook?: boolean;
+    mtu?: number;
+    persistentKeepalive?: number;
+  }
+): Promise<{ gateway: InternetGateway; routingScript: string }> {
+  return apiRequest<{ gateway: InternetGateway; routingScript: string }>(
+    `/api/admin/gateways/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function adminRotateGatewayKeys(
+  id: string
+): Promise<{ gateway: InternetGateway; routingScript: string }> {
+  return apiRequest<{ gateway: InternetGateway; routingScript: string }>(
+    `/api/admin/gateways/${encodeURIComponent(id)}/rotate-keys`,
+    { method: 'POST' }
+  );
+}
+
+export async function adminDeleteGateway(
+  id: string
+): Promise<{ ok: boolean; routingScript: string }> {
+  return apiRequest<{ ok: boolean; routingScript: string }>(
+    `/api/admin/gateways/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function adminApplyGateways(): Promise<{
+  ok: boolean;
+  applied: boolean;
+  routingScript: string;
+  runtimeError?: string;
+  runtimeEnabled: boolean;
+}> {
+  return apiRequest('/api/admin/gateways/apply', { method: 'POST' });
+}
+
 

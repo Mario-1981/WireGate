@@ -4,6 +4,7 @@ export type UserStatus = 'active' | 'suspended';
 export const ALL_PERMISSIONS = [
   'clients.manage_own',
   'subnets.request_own',
+  'gateways.select_own',
   'api.use',
   'clients.manage_all',
   'status.view',
@@ -17,6 +18,63 @@ export const ALL_PERMISSIONS = [
 
 export type PermissionKey = (typeof ALL_PERMISSIONS)[number];
 
+export const GATEWAY_DIRECT_OVERRIDE = '__direct__';
+export type GatewayAssignmentSource = 'client' | 'user' | 'group' | 'default';
+
+export interface GatewayRuntimeStatus {
+  gatewayId: string;
+  interfaceName: string;
+  runtimeEnabled: boolean;
+  interfaceUp: boolean;
+  configFileExists: boolean;
+  connected: boolean;
+  endpoint: string;
+  latestHandshake: number;
+  transferRx: number;
+  transferTx: number;
+}
+
+export interface InternetGatewaySummary {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  interfaceName: string;
+  listenPort: number;
+  routingTable: number;
+}
+
+export interface InternetGateway extends InternetGatewaySummary {
+  slot: number;
+  tunnelServerIpv4: string;
+  tunnelClientIpv4: string;
+  tunnelServerIpv6: string;
+  tunnelClientIpv6: string;
+  serverPublicKey: string;
+  clientPublicKey: string;
+  clientPrivateKey: string;
+  presharedKey: string;
+  gatewayWanInterface: string;
+  includeMasqueradeHook: boolean;
+  mtu: number;
+  persistentKeepalive: number;
+  assignedGroupCount: number;
+  assignedUserCount: number;
+  assignedClientCount: number;
+  effectiveClientCount: number;
+  configText: string;
+  runtime?: GatewayRuntimeStatus | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminGatewaysResponse {
+  gateways: InternetGateway[];
+  routingScript: string;
+  runtimeEnabled: boolean;
+  directOverrideToken: string;
+}
+
 export interface UserGroup {
   id: string;
   name: string;
@@ -27,6 +85,8 @@ export interface UserGroup {
   maxConnections: number | null;
   maxIpv4SubnetPrefix: number | null;
   maxIpv6SubnetPrefix: number | null;
+  internetGatewayId?: string | null;
+  allowedInternetGatewayIds?: string[];
   memberCount: number;
   inviteCount: number;
   createdAt: string;
@@ -48,6 +108,8 @@ export interface UserProfile {
   canRequestIpv4Subnets?: boolean;
   maxIpv4SubnetPrefix?: number | null;
   maxIpv6SubnetPrefix?: number | null;
+  internetGatewayId?: string | null;
+  allowedInternetGatewayIds?: string[];
   connectionCount: number;
   ssoProvider: string;
   mustChangePassword?: boolean;
@@ -145,6 +207,10 @@ export interface WireGuardClient {
   dns: string;
   persistentKeepalive: number;
   notes: string;
+  internetGatewayId?: string | null;
+  effectiveInternetGatewayId?: string | null;
+  effectiveInternetGatewayName?: string | null;
+  effectiveInternetGatewaySource?: GatewayAssignmentSource;
   transferRx: number;
   transferTx: number;
   createdAt: string;
@@ -381,6 +447,7 @@ export interface DatabaseRecordCounts {
   users: number;
   invites: number;
   clients: number;
+  internetGateways?: number;
   apiTokens: number;
   auditLogs: number;
   firewallRules: number;
@@ -448,6 +515,7 @@ export type ActiveView =
   | 'my-clients'
   | 'status'
   | 'all-clients'
+  | 'gateways'
   | 'firewall'
   | 'users'
   | 'server'

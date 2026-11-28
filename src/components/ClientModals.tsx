@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, Download, RefreshCw, Router, X } from 'lucide-react';
+import { Check, Copy, Download, Globe, RefreshCw, Router, X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import {
   buildClientConfig,
@@ -14,7 +14,9 @@ import {
   triggerFileDownload,
 } from '../lib/wireguard';
 import {
+  GATEWAY_DIRECT_OVERRIDE,
   hasPermission,
+  type InternetGatewaySummary,
   type ServerSettings,
   type UserProfile,
   type WireGuardClient,
@@ -38,10 +40,14 @@ interface CreateClientModalProps {
     ipv6RoutedSubnets?: string;
     assignIpv6Subnet?: boolean;
     ipv6SubnetPrefixLength?: number;
+    internetGatewayId?: string | null;
   }) => Promise<void>;
   currentUser: UserProfile;
   allUsers: UserProfile[];
   clients?: WireGuardClient[];
+  gateways?: InternetGatewaySummary[];
+  canAssignGateway?: boolean;
+  allowDirectGatewayOverride?: boolean;
   server: ServerSettings;
   allowTargetUserSelect: boolean;
 }
@@ -53,6 +59,9 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
   currentUser,
   allUsers,
   clients = [],
+  gateways = [],
+  canAssignGateway = false,
+  allowDirectGatewayOverride = true,
   server,
   allowTargetUserSelect,
 }) => {
@@ -69,6 +78,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
   const [assignIpv6Subnet, setAssignIpv6Subnet] = useState(false);
   const [subnetPrefixLen, setSubnetPrefixLen] = useState(64);
   const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
+  const [internetGatewayId, setInternetGatewayId] = useState('');
   const [notes, setNotes] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -115,6 +125,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
       setAssignIpv6Subnet(false);
       setSubnetPrefixLen(64);
       setIpv6RoutedSubnets('');
+      setInternetGatewayId('');
       setNotes('');
       setShowAdvanced(false);
       setError(null);
@@ -194,6 +205,7 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
                 ipv6SubnetPrefixLength: subnetPrefixLen,
               }
           : {}),
+        ...(canAssignGateway ? { internetGatewayId: internetGatewayId || null } : {}),
       });
       onClose();
     } catch (err) {
@@ -495,6 +507,42 @@ export const CreateClientModal: React.FC<CreateClientModalProps> = ({
             </div>
           )}
 
+          {canAssignGateway && gateways.length > 0 && (
+            <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5">
+              <label
+                htmlFor="client-gateway"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>{t('clientModals.gatewayLabel')}</span>
+              </label>
+              <select
+                id="client-gateway"
+                value={internetGatewayId}
+                onChange={(e) => setInternetGatewayId(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-emerald-700 dark:focus:border-emerald-500"
+              >
+                <option value="">{t('clientModals.gatewayInherit')}</option>
+                {allowDirectGatewayOverride && (
+                  <option value={GATEWAY_DIRECT_OVERRIDE}>
+                    {t('clientModals.gatewayDirectServer')}
+                  </option>
+                )}
+                {gateways.map((gw) => (
+                  <option key={gw.id} value={gw.id}>
+                    {gw.name} ({gw.interfaceName})
+                    {!gw.enabled ? ` — ${t('gateways.statusDisabled')}` : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {allowDirectGatewayOverride
+                  ? t('clientModals.gatewayHint')
+                  : t('clientModals.gatewayMemberHint')}
+              </p>
+            </div>
+          )}
+
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
             <button
               type="button"
@@ -695,6 +743,9 @@ interface EditClientModalProps {
   client: WireGuardClient | null;
   isAdmin: boolean;
   allUsers?: UserProfile[];
+  gateways?: InternetGatewaySummary[];
+  canAssignGateway?: boolean;
+  allowDirectGatewayOverride?: boolean;
   canRequestIpv4Subnets?: boolean;
   maxIpv4SubnetPrefix?: number | null;
   maxIpv6SubnetPrefix?: number | null;
@@ -719,6 +770,7 @@ interface EditClientModalProps {
       assignIpv6Subnet?: boolean;
       ipv6SubnetPrefixLength?: number;
       clearIpv6Subnets?: boolean;
+      internetGatewayId?: string | null;
     }
   ) => Promise<void>;
 }
@@ -727,6 +779,9 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   client,
   isAdmin,
   allUsers = [],
+  gateways = [],
+  canAssignGateway = false,
+  allowDirectGatewayOverride = true,
   canRequestIpv4Subnets = false,
   maxIpv4SubnetPrefix = null,
   maxIpv6SubnetPrefix = null,
@@ -747,6 +802,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
   const [ipv6RoutedSubnets, setIpv6RoutedSubnets] = useState('');
   const [editSubnetPrefixLen, setEditSubnetPrefixLen] = useState(64);
   const [userIpv6Action, setUserIpv6Action] = useState<'keep' | 'assign' | 'clear'>('keep');
+  const [internetGatewayId, setInternetGatewayId] = useState('');
   const [notes, setNotes] = useState('');
   const [regenerateKeys, setRegenerateKeys] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -789,6 +845,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
       setIpv6RoutedSubnets(client.ipv6RoutedSubnets || '');
       setEditSubnetPrefixLen(64);
       setUserIpv6Action('keep');
+      setInternetGatewayId(client.internetGatewayId || '');
       setNotes(client.notes || '');
       setRegenerateKeys(false);
       setError(null);
@@ -836,6 +893,7 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                 ? { assignIpv6Subnet: true, ipv6SubnetPrefixLength: editSubnetPrefixLen }
                 : {}
           : {}),
+        ...(canAssignGateway ? { internetGatewayId: internetGatewayId || null } : {}),
       });
       onClose();
     } catch (err) {
@@ -1209,6 +1267,57 @@ export const EditClientModal: React.FC<EditClientModalProps> = ({
                 </div>
               </div>
             ) : null)}
+
+          {canAssignGateway && gateways.length > 0 && (
+            <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5">
+              <label
+                htmlFor="edit-gateway"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>{t('clientModals.gatewayLabel')}</span>
+              </label>
+              <select
+                id="edit-gateway"
+                value={internetGatewayId}
+                onChange={(e) => setInternetGatewayId(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-emerald-700 dark:focus:border-emerald-500"
+              >
+                <option value="">{t('clientModals.gatewayInherit')}</option>
+                {allowDirectGatewayOverride && (
+                  <option value={GATEWAY_DIRECT_OVERRIDE}>
+                    {t('clientModals.gatewayDirectServer')}
+                  </option>
+                )}
+                {internetGatewayId &&
+                  (internetGatewayId === GATEWAY_DIRECT_OVERRIDE
+                    ? !allowDirectGatewayOverride
+                    : !gateways.some((gw) => gw.id === internetGatewayId)) && (
+                    <option value={internetGatewayId}>
+                      {internetGatewayId === GATEWAY_DIRECT_OVERRIDE
+                        ? t('clientModals.gatewayDirectServer')
+                        : `${client.effectiveInternetGatewayName || internetGatewayId} (${t('clientModals.gatewayCurrentAssigned')})`}
+                    </option>
+                  )}
+                {gateways.map((gw) => (
+                  <option key={gw.id} value={gw.id}>
+                    {gw.name} ({gw.interfaceName})
+                    {!gw.enabled ? ` — ${t('gateways.statusDisabled')}` : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {client.effectiveInternetGatewayName
+                  ? t('clientModals.gatewayEffectiveHint', {
+                      name: client.effectiveInternetGatewayName,
+                      source: t(`clients.gatewaySource.${client.effectiveInternetGatewaySource || 'default'}`),
+                    })
+                  : allowDirectGatewayOverride
+                    ? t('clientModals.gatewayHint')
+                    : t('clientModals.gatewayMemberHint')}
+              </p>
+            </div>
+          )}
 
           <div>
             <label htmlFor="edit-notes" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">

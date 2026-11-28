@@ -54,6 +54,7 @@ export type UserStatus = 'active' | 'suspended';
 export const ALL_PERMISSIONS = [
   'clients.manage_own',
   'subnets.request_own',
+  'gateways.select_own',
   'api.use',
   'clients.manage_all',
   'status.view',
@@ -69,6 +70,75 @@ export type PermissionKey = (typeof ALL_PERMISSIONS)[number];
 
 export const DEFAULT_ADMIN_GROUP_ID = 'admin';
 export const DEFAULT_USER_GROUP_ID = 'user';
+export const GATEWAY_DIRECT_OVERRIDE = '__direct__';
+
+export type GatewayAssignmentSource = 'client' | 'user' | 'group' | 'default';
+
+export interface StoredInternetGateway {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  slot: number;
+  interfaceName: string;
+  listenPort: number;
+  routingTable: number;
+  tunnelServerIpv4: string;
+  tunnelClientIpv4: string;
+  tunnelServerIpv6: string;
+  tunnelClientIpv6: string;
+  serverPrivateKey: string;
+  serverPublicKey: string;
+  clientPrivateKey: string;
+  clientPublicKey: string;
+  presharedKey: string;
+  gatewayWanInterface: string;
+  includeMasqueradeHook: boolean;
+  mtu: number;
+  persistentKeepalive: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicInternetGatewaySummary {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  interfaceName: string;
+  listenPort: number;
+  routingTable: number;
+}
+
+export interface PublicInternetGateway extends PublicInternetGatewaySummary {
+  slot: number;
+  tunnelServerIpv4: string;
+  tunnelClientIpv4: string;
+  tunnelServerIpv6: string;
+  tunnelClientIpv6: string;
+  serverPublicKey: string;
+  clientPublicKey: string;
+  clientPrivateKey: string;
+  presharedKey: string;
+  gatewayWanInterface: string;
+  includeMasqueradeHook: boolean;
+  mtu: number;
+  persistentKeepalive: number;
+  assignedGroupCount: number;
+  assignedUserCount: number;
+  assignedClientCount: number;
+  effectiveClientCount: number;
+  configText: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EffectiveGatewayResolution {
+  gateway: StoredInternetGateway | null;
+  gatewayId: string | null;
+  gatewayName: string | null;
+  source: GatewayAssignmentSource;
+}
 
 export interface StoredUserGroup {
   id: string;
@@ -80,6 +150,8 @@ export interface StoredUserGroup {
   maxConnections: number | null;
   maxIpv4SubnetPrefix: number | null;
   maxIpv6SubnetPrefix: number | null;
+  internetGatewayId?: string | null;
+  allowedInternetGatewayIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -102,6 +174,7 @@ export interface StoredUser {
   canRequestIpv4Subnets?: boolean;
   maxIpv4SubnetPrefix?: number | null;
   maxIpv6SubnetPrefix?: number | null;
+  internetGatewayId?: string | null;
   ssoProvider: 'local' | 'oidc' | string;
   passwordHash?: string;
   passwordSalt?: string;
@@ -128,6 +201,8 @@ export interface PublicUserProfile {
   canRequestIpv4Subnets: boolean;
   maxIpv4SubnetPrefix: number | null;
   maxIpv6SubnetPrefix: number | null;
+  internetGatewayId: string | null;
+  allowedInternetGatewayIds: string[];
   connectionCount: number;
   ssoProvider: string;
   mustChangePassword?: boolean;
@@ -315,6 +390,7 @@ export interface StoredClient {
   dns: string;
   persistentKeepalive: number;
   notes: string;
+  internetGatewayId?: string | null;
   transferRx: number;
   transferTx: number;
   createdAt: string;
@@ -367,6 +443,7 @@ export interface WireGateDatabase {
   users: StoredUser[];
   invites: StoredInvite[];
   clients: StoredClient[];
+  internetGateways: StoredInternetGateway[];
   apiTokens: StoredApiToken[];
   auditLogs: StoredAuditLog[];
   serverSettings: StoredServerSettings;
@@ -410,6 +487,7 @@ export function buildDefaultGroups(
       maxConnections: null,
       maxIpv4SubnetPrefix: null,
       maxIpv6SubnetPrefix: null,
+      allowedInternetGatewayIds: [],
       createdAt: now,
       updatedAt: now,
     },
@@ -423,6 +501,7 @@ export function buildDefaultGroups(
       maxConnections: clampedLimit,
       maxIpv4SubnetPrefix: null,
       maxIpv6SubnetPrefix: null,
+      allowedInternetGatewayIds: [],
       createdAt: now,
       updatedAt: now,
     },
@@ -510,6 +589,10 @@ export function ensureSystemGroups(db: WireGateDatabase): boolean {
       userGroup.maxIpv6SubnetPrefix = null;
       mutated = true;
     }
+    if (!Array.isArray(userGroup.allowedInternetGatewayIds)) {
+      userGroup.allowedInternetGatewayIds = [];
+      mutated = true;
+    }
   }
 
   // Sanitize custom groups
@@ -544,6 +627,10 @@ export function ensureSystemGroups(db: WireGateDatabase): boolean {
       }
       if (g.maxIpv6SubnetPrefix === undefined) {
         g.maxIpv6SubnetPrefix = null;
+        mutated = true;
+      }
+      if (!Array.isArray(g.allowedInternetGatewayIds)) {
+        g.allowedInternetGatewayIds = [];
         mutated = true;
       }
     }
@@ -631,6 +718,11 @@ export function toPublicGroup(db: WireGateDatabase, g: StoredUserGroup): PublicU
   ).length;
   return {
     ...g,
+    internetGatewayId: g.internetGatewayId || null,
+    allowedInternetGatewayIds:
+      g.id === DEFAULT_ADMIN_GROUP_ID
+        ? (db.internetGateways || []).map((gw) => gw.id)
+        : sanitizeAllowedGatewayIds(db, g.allowedInternetGatewayIds),
     permissions: g.id === DEFAULT_ADMIN_GROUP_ID ? [...ALL_PERMISSIONS] : sanitizePermissions(g.permissions),
     isReadOnly: g.id === DEFAULT_ADMIN_GROUP_ID ? true : Boolean(g.isReadOnly),
     memberCount,
@@ -1220,6 +1312,7 @@ function createInitialDatabase(): WireGateDatabase {
     users: [],
     invites: [],
     clients: [],
+    internetGateways: [],
     apiTokens: [],
     auditLogs: [
       {
@@ -1969,6 +2062,11 @@ function normalizeAndUpgradeDatabase(parsed: WireGateDatabase): boolean {
     mutated = true;
   }
 
+  if (!Array.isArray(parsed.internetGateways)) {
+    parsed.internetGateways = [];
+    mutated = true;
+  }
+
   if (!Array.isArray(parsed.apiTokens)) {
     parsed.apiTokens = [];
     mutated = true;
@@ -2546,6 +2644,12 @@ export function toPublicUser(db: WireGateDatabase, u: StoredUser): PublicUserPro
         : typeof group.maxIpv6SubnetPrefix === 'number' && Number.isFinite(group.maxIpv6SubnetPrefix)
           ? group.maxIpv6SubnetPrefix
           : null,
+    internetGatewayId: u.internetGatewayId || null,
+    allowedInternetGatewayIds: isGroupAdmin
+      ? (db.internetGateways || []).map((gw) => gw.id)
+      : permissions.includes('gateways.select_own')
+        ? sanitizeAllowedGatewayIds(db, group.allowedInternetGatewayIds)
+        : [],
     connectionCount,
     ssoProvider: u.ssoProvider,
     mustChangePassword: u.mustChangePassword,
@@ -2560,6 +2664,349 @@ export function toPublicUser(db: WireGateDatabase, u: StoredUser): PublicUserPro
     lastLoginAt: u.lastLoginAt,
     createdAt: u.createdAt,
     updatedAt: u.updatedAt,
+  };
+}
+
+export function sanitizeGatewayInterfaceName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9_-]{1,14}$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeWanInterfaceName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z0-9_.:-]{1,15}$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function allocateInternetGatewaySlot(
+  db: WireGateDatabase,
+  preferredPort?: number | null
+): {
+  slot: number;
+  interfaceName: string;
+  routingTable: number;
+  listenPort: number;
+  tunnelServerIpv4: string;
+  tunnelClientIpv4: string;
+  tunnelServerIpv6: string;
+  tunnelClientIpv6: string;
+} | null {
+  const gateways = Array.isArray(db.internetGateways) ? db.internetGateways : [];
+  const usedSlots = new Set(gateways.map((g) => g.slot));
+  const usedTables = new Set(gateways.map((g) => g.routingTable));
+  const usedIfaces = new Set<string>([
+    (db.serverSettings.interfaceName || 'wg0').toLowerCase(),
+    ...gateways.map((g) => g.interfaceName.toLowerCase()),
+  ]);
+  const usedPorts = new Set<number>([
+    db.serverSettings.listenPort,
+    ...gateways.map((g) => g.listenPort),
+  ]);
+
+  let slot = -1;
+  for (let candidate = 1; candidate <= 50; candidate += 1) {
+    const candidateTable = 200 + candidate;
+    const candidateIface = `wg-gw${candidate}`;
+    if (
+      !usedSlots.has(candidate) &&
+      !usedTables.has(candidateTable) &&
+      !usedIfaces.has(candidateIface.toLowerCase())
+    ) {
+      slot = candidate;
+      break;
+    }
+  }
+  if (slot === -1) return null;
+
+  let listenPort = -1;
+  if (
+    typeof preferredPort === 'number' &&
+    Number.isInteger(preferredPort) &&
+    preferredPort >= 1024 &&
+    preferredPort <= 65535 &&
+    !usedPorts.has(preferredPort)
+  ) {
+    listenPort = preferredPort;
+  } else {
+    const basePort = Math.max(1024, Math.min(65400, (db.serverSettings.listenPort || 51820) + 1));
+    for (let p = basePort; p <= 65535; p += 1) {
+      if (!usedPorts.has(p)) {
+        listenPort = p;
+        break;
+      }
+    }
+    if (listenPort === -1) {
+      for (let p = 51821; p >= 1024; p -= 1) {
+        if (!usedPorts.has(p)) {
+          listenPort = p;
+          break;
+        }
+      }
+    }
+  }
+  if (listenPort === -1) return null;
+
+  const hexSlot = slot.toString(16).padStart(2, '0');
+  return {
+    slot,
+    interfaceName: `wg-gw${slot}`,
+    routingTable: 200 + slot,
+    listenPort,
+    tunnelServerIpv4: `10.250.${slot}.1`,
+    tunnelClientIpv4: `10.250.${slot}.2`,
+    tunnelServerIpv6: `fd00:8:f0${hexSlot}::1`,
+    tunnelClientIpv6: `fd00:8:f0${hexSlot}::2`,
+  };
+}
+
+export function validateGatewayAssignment(
+  db: WireGateDatabase,
+  raw: unknown,
+  options: { allowDirectOverride: boolean }
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (raw === null || raw === undefined || raw === '') {
+    return { valid: true, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { valid: false, error: 'Ungültige Internet-Gateway-Auswahl.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, value: null };
+  }
+  if (trimmed === GATEWAY_DIRECT_OVERRIDE) {
+    if (!options.allowDirectOverride) {
+      return { valid: false, error: 'Direkt-Überschreibung ist auf Gruppenebene nicht erforderlich.' };
+    }
+    return { valid: true, value: GATEWAY_DIRECT_OVERRIDE };
+  }
+  const exists = (db.internetGateways || []).some((g) => g.id === trimmed);
+  if (!exists) {
+    return { valid: false, error: 'Das ausgewählte Internet-Gateway existiert nicht.' };
+  }
+  return { valid: true, value: trimmed };
+}
+
+export function sanitizeAllowedGatewayIds(
+  db: WireGateDatabase,
+  raw: unknown
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const validGatewayIds = new Set((db.internetGateways || []).map((g) => g.id));
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed === GATEWAY_DIRECT_OVERRIDE) continue;
+    if (!validGatewayIds.has(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    clean.push(trimmed);
+  }
+  return clean;
+}
+
+export function resolveEffectiveInternetGateway(
+  db: WireGateDatabase,
+  client: Pick<StoredClient, 'ownerId' | 'internetGatewayId'>
+): EffectiveGatewayResolution {
+  const gateways = Array.isArray(db.internetGateways) ? db.internetGateways : [];
+  const findEnabled = (id: string | null | undefined): StoredInternetGateway | null => {
+    if (!id || id === GATEWAY_DIRECT_OVERRIDE) return null;
+    const gw = gateways.find((g) => g.id === id);
+    return gw && gw.enabled ? gw : null;
+  };
+
+  // 1. Explicit client-level setting takes highest precedence
+  if (client.internetGatewayId === GATEWAY_DIRECT_OVERRIDE) {
+    return { gateway: null, gatewayId: null, gatewayName: null, source: 'client' };
+  }
+  if (client.internetGatewayId) {
+    const gw = findEnabled(client.internetGatewayId);
+    if (gw) {
+      return { gateway: gw, gatewayId: gw.id, gatewayName: gw.name, source: 'client' };
+    }
+  }
+
+  // 2. User-level setting
+  const owner = db.users.find((u) => u.uid === client.ownerId);
+  if (owner) {
+    if (owner.internetGatewayId === GATEWAY_DIRECT_OVERRIDE) {
+      return { gateway: null, gatewayId: null, gatewayName: null, source: 'user' };
+    }
+    if (owner.internetGatewayId) {
+      const gw = findEnabled(owner.internetGatewayId);
+      if (gw) {
+        return { gateway: gw, gatewayId: gw.id, gatewayName: gw.name, source: 'user' };
+      }
+    }
+
+    // 3. Group-level setting
+    const group = resolveUserGroup(db, owner);
+    if (group?.internetGatewayId) {
+      const gw = findEnabled(group.internetGatewayId);
+      if (gw) {
+        return { gateway: gw, gatewayId: gw.id, gatewayName: gw.name, source: 'group' };
+      }
+    }
+  }
+
+  // 4. Default: direct Server WAN
+  return { gateway: null, gatewayId: null, gatewayName: null, source: 'default' };
+}
+
+export function clearGatewayReferences(db: WireGateDatabase, gatewayId: string): void {
+  for (const group of db.groups) {
+    if (group.internetGatewayId === gatewayId) {
+      group.internetGatewayId = null;
+    }
+    if (Array.isArray(group.allowedInternetGatewayIds)) {
+      group.allowedInternetGatewayIds = group.allowedInternetGatewayIds.filter(
+        (id) => id !== gatewayId
+      );
+    }
+  }
+  for (const user of db.users) {
+    if (user.internetGatewayId === gatewayId) {
+      user.internetGatewayId = null;
+    }
+  }
+  for (const client of db.clients) {
+    if (client.internetGatewayId === gatewayId) {
+      client.internetGatewayId = null;
+    }
+  }
+}
+
+export function renderGatewayClientWireGuardConfig(
+  gw: StoredInternetGateway,
+  server: StoredServerSettings
+): string {
+  const wan = sanitizeWanInterfaceName(gw.gatewayWanInterface) || 'eth0';
+  const addresses = [`${gw.tunnelClientIpv4}/30`];
+  const allowedIps = [`${gw.tunnelServerIpv4}/32`];
+  if (server.ipv6Enabled && gw.tunnelClientIpv6 && gw.tunnelServerIpv6) {
+    addresses.push(`${gw.tunnelClientIpv6}/64`);
+    allowedIps.push(`${gw.tunnelServerIpv6}/128`);
+  }
+
+  const lines: string[] = [
+    `# WireGate Internet-Gateway (Exit Node): ${gw.name}`,
+    `# Server-Interface: ${gw.interfaceName} | Routing-Tabelle: ${gw.routingTable}`,
+    '# Auf dem entfernten Gateway-Host installieren (z.B. /etc/wireguard/wg-exit.conf)',
+    '[Interface]',
+    `PrivateKey = ${gw.clientPrivateKey}`,
+    `Address = ${addresses.join(', ')}`,
+  ];
+
+  if (gw.mtu > 0) {
+    lines.push(`MTU = ${gw.mtu}`);
+  }
+
+  if (gw.includeMasqueradeHook) {
+    const upParts = [
+      'sysctl -w net.ipv4.ip_forward=1',
+      `iptables -A FORWARD -i %i -o ${wan} -j ACCEPT`,
+      `iptables -A FORWARD -i ${wan} -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`,
+      `iptables -t nat -A POSTROUTING -o ${wan} -j MASQUERADE`,
+    ];
+    const downParts = [
+      `iptables -D FORWARD -i %i -o ${wan} -j ACCEPT || true`,
+      `iptables -D FORWARD -i ${wan} -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || true`,
+      `iptables -t nat -D POSTROUTING -o ${wan} -j MASQUERADE || true`,
+    ];
+    if (server.ipv6Enabled) {
+      upParts.push(
+        'sysctl -w net.ipv6.conf.all.forwarding=1',
+        `ip6tables -A FORWARD -i %i -o ${wan} -j ACCEPT`,
+        `ip6tables -A FORWARD -i ${wan} -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`,
+        `ip6tables -t nat -A POSTROUTING -o ${wan} -j MASQUERADE`
+      );
+      downParts.push(
+        `ip6tables -D FORWARD -i %i -o ${wan} -j ACCEPT || true`,
+        `ip6tables -D FORWARD -i ${wan} -o %i -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || true`,
+        `ip6tables -t nat -D POSTROUTING -o ${wan} -j MASQUERADE || true`
+      );
+    }
+    lines.push(`PostUp = ${upParts.join('; ')}`);
+    lines.push(`PostDown = ${downParts.join('; ')}`);
+  }
+
+  lines.push('');
+  lines.push('[Peer]');
+  lines.push(`PublicKey = ${gw.serverPublicKey}`);
+  if (gw.presharedKey) {
+    lines.push(`PresharedKey = ${gw.presharedKey}`);
+  }
+  lines.push(`AllowedIPs = ${allowedIps.join(', ')}`);
+  lines.push(`Endpoint = ${server.endpoint.trim()}:${gw.listenPort}`);
+  if (gw.persistentKeepalive > 0) {
+    lines.push(`PersistentKeepalive = ${gw.persistentKeepalive}`);
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+export function toPublicInternetGatewaySummary(
+  gw: StoredInternetGateway
+): PublicInternetGatewaySummary {
+  return {
+    id: gw.id,
+    name: gw.name,
+    description: gw.description,
+    enabled: gw.enabled,
+    interfaceName: gw.interfaceName,
+    listenPort: gw.listenPort,
+    routingTable: gw.routingTable,
+  };
+}
+
+export function toPublicInternetGateway(
+  db: WireGateDatabase,
+  gw: StoredInternetGateway
+): PublicInternetGateway {
+  const assignedGroupCount = db.groups.filter((g) => g.internetGatewayId === gw.id).length;
+  const assignedUserCount = db.users.filter((u) => u.internetGatewayId === gw.id).length;
+  const assignedClientCount = db.clients.filter((c) => c.internetGatewayId === gw.id).length;
+  const effectiveClientCount = db.clients.filter(
+    (c) => resolveEffectiveInternetGateway(db, c).gatewayId === gw.id
+  ).length;
+
+  return {
+    id: gw.id,
+    name: gw.name,
+    description: gw.description,
+    enabled: gw.enabled,
+    slot: gw.slot,
+    interfaceName: gw.interfaceName,
+    listenPort: gw.listenPort,
+    routingTable: gw.routingTable,
+    tunnelServerIpv4: gw.tunnelServerIpv4,
+    tunnelClientIpv4: gw.tunnelClientIpv4,
+    tunnelServerIpv6: gw.tunnelServerIpv6,
+    tunnelClientIpv6: gw.tunnelClientIpv6,
+    serverPublicKey: gw.serverPublicKey,
+    clientPublicKey: gw.clientPublicKey,
+    clientPrivateKey: gw.clientPrivateKey,
+    presharedKey: gw.presharedKey,
+    gatewayWanInterface: gw.gatewayWanInterface,
+    includeMasqueradeHook: gw.includeMasqueradeHook,
+    mtu: gw.mtu,
+    persistentKeepalive: gw.persistentKeepalive,
+    assignedGroupCount,
+    assignedUserCount,
+    assignedClientCount,
+    effectiveClientCount,
+    configText: renderGatewayClientWireGuardConfig(gw, db.serverSettings),
+    createdAt: gw.createdAt,
+    updatedAt: gw.updatedAt,
   };
 }
 

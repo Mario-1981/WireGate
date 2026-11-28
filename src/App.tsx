@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeftRight,
   Code2,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -43,6 +44,7 @@ import {
   exchangeOidcCode,
   fetchAuthConfig,
   fetchClients,
+  fetchGatewaySummaries,
   fetchSession,
   getStoredToken,
   localLogin,
@@ -65,11 +67,13 @@ import { ServerSettingsView } from './components/ServerSettingsView';
 import { SsoAuditView } from './components/SsoAuditView';
 import { StatusView } from './components/StatusView';
 import { FirewallView } from './components/FirewallView';
+import { GatewaysView } from './components/GatewaysView';
 import { ApiView } from './components/ApiView';
 import { ImprintFooter } from './components/ImprintFooter';
 import { TermsConsentScreen } from './components/TermsConsentScreen';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { useI18n } from './lib/i18n';
 import {
   hasPermission,
@@ -77,6 +81,7 @@ import {
   type AuditLog,
   type AuthPublicConfig,
   type DatabaseStatusInfo,
+  type InternetGatewaySummary,
   type ServerSecrets,
   type ServerSettings,
   type UserGroup,
@@ -155,6 +160,7 @@ export default function App() {
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [invites, setInvites] = useState<UserInvite[]>([]);
   const [groups, setGroups] = useState<UserGroup[]>([]);
+  const [gatewaySummaries, setGatewaySummaries] = useState<InternetGatewaySummary[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [configYaml, setConfigYaml] = useState<{ path: string; yaml: string } | null>(null);
   const [databaseStatus, setDatabaseStatus] = useState<DatabaseStatusInfo | null>(null);
@@ -179,6 +185,7 @@ export default function App() {
         setAllUsers([]);
         setInvites([]);
         setGroups([]);
+        setGatewaySummaries([]);
         setAuditLogs([]);
         setConfigYaml(null);
         setDatabaseStatus(null);
@@ -207,7 +214,7 @@ export default function App() {
       const needServer = hasPermission(freshUser, 'server.manage');
       const needSettings = hasPermission(freshUser, 'settings.manage');
 
-      const [allCl, userData, groupData, serverData, logs, yamlState, dbStatus] = await Promise.all([
+      const [allCl, userData, groupData, gwData, serverData, logs, yamlState, dbStatus] = await Promise.all([
         needAllClients ? fetchClients('all') : Promise.resolve<WireGuardClient[]>([]),
         needUsers
           ? adminFetchUsers()
@@ -218,6 +225,7 @@ export default function App() {
         needGroups
           ? adminFetchGroups()
           : Promise.resolve<UserGroup[]>([]),
+        fetchGatewaySummaries().catch(() => [] as InternetGatewaySummary[]),
         needServer ? adminFetchServer() : Promise.resolve(null),
         needSettings ? adminFetchAuditLogs() : Promise.resolve<AuditLog[]>([]),
         needSettings ? adminFetchConfigYaml() : Promise.resolve(null),
@@ -228,6 +236,7 @@ export default function App() {
       setAllUsers(userData.users);
       setInvites(userData.invites);
       setGroups(groupData);
+      setGatewaySummaries(gwData);
       if (serverData) {
         setServerSettings(serverData.serverSettings);
         setServerSecrets(serverData.serverSecrets);
@@ -383,6 +392,18 @@ export default function App() {
   const canManageServer = hasPermission(currentUser, 'server.manage');
   const canControlServer = hasPermission(currentUser, 'server.control');
   const canManageSettings = hasPermission(currentUser, 'settings.manage');
+  const canManageGateways = canManageServer || canManageFirewall;
+  const canAssignGateway = canManageAllClients || canManageFirewall || canManageServer;
+  const canSelectOwnGateway = hasPermission(currentUser, 'gateways.select_own');
+  const memberSelectableGateways = useMemo(() => {
+    if (!currentUser) return [] as InternetGatewaySummary[];
+    if (canAssignGateway) return gatewaySummaries;
+    if (!canSelectOwnGateway) return [] as InternetGatewaySummary[];
+    const allowedSet = new Set(currentUser.allowedInternetGatewayIds || []);
+    return gatewaySummaries.filter((gw) => gw.enabled && allowedSet.has(gw.id));
+  }, [canAssignGateway, canSelectOwnGateway, currentUser, gatewaySummaries]);
+  const canUserPickOwnGateway =
+    canAssignGateway || (canSelectOwnGateway && memberSelectableGateways.length > 0);
   const canUseApi = hasPermission(currentUser, 'api.use');
   const canAccessApiView = Boolean(currentUser) && (canUseApi || canManageSettings);
 
@@ -392,6 +413,7 @@ export default function App() {
       'my-clients': true,
       status: canViewStatus,
       'all-clients': canManageAllClients,
+      gateways: canManageGateways,
       firewall: canManageFirewall,
       users: canViewUsersSection,
       server: canManageServer,
@@ -406,6 +428,7 @@ export default function App() {
     canAccessApiView,
     canManageAllClients,
     canManageFirewall,
+    canManageGateways,
     canManageServer,
     canManageSettings,
     canViewStatus,
@@ -475,6 +498,13 @@ export default function App() {
       if (!response.ok || !data.url) {
         throw new Error(data.error || t('login.errOidcUrl'));
       }
+      const isStandalonePwa =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      if (isStandalonePwa) {
+        window.location.assign(data.url);
+        return;
+      }
       const popup = window.open(data.url, 'oidc_sso_popup', 'width=600,height=700');
       if (!popup) {
         window.location.assign(data.url);
@@ -510,6 +540,7 @@ export default function App() {
     setAllUsers([]);
     setInvites([]);
     setGroups([]);
+    setGatewaySummaries([]);
     setAuditLogs([]);
     setConfigYaml(null);
     setServerSecrets(null);
@@ -528,6 +559,7 @@ export default function App() {
     'my-clients': t('nav.titleMyClients'),
     status: t('nav.titleStatus'),
     'all-clients': t('nav.titleAllClients'),
+    gateways: t('nav.titleGateways'),
     firewall: t('nav.titleFirewall'),
     users: t('nav.titleUsers'),
     server: t('nav.titleServer'),
@@ -555,6 +587,13 @@ export default function App() {
         id: 'all-clients',
         label: t('nav.allClients'),
         icon: <Network className="w-4 h-4 shrink-0" />,
+      });
+    }
+    if (canManageGateways) {
+      items.push({
+        id: 'gateways',
+        label: t('nav.gateways'),
+        icon: <Globe className="w-4 h-4 shrink-0" />,
       });
     }
     if (canManageFirewall) {
@@ -597,6 +636,7 @@ export default function App() {
     canAccessApiView,
     canManageAllClients,
     canManageFirewall,
+    canManageGateways,
     canManageServer,
     canManageSettings,
     canViewStatus,
@@ -606,7 +646,7 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6 pt-safe pb-safe">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-8 py-6 text-center space-y-2">
           <div className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">{t('app.name')}</div>
           <p className="text-sm text-slate-500 dark:text-slate-400">{t('app.checkingSession')}</p>
@@ -639,7 +679,7 @@ export default function App() {
 
   if (currentUser.status === 'suspended') {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+      <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex flex-col pt-safe pb-safe">
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 space-y-4">
             <h1 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -679,7 +719,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex">
+    <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 flex">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -690,71 +730,69 @@ export default function App() {
 
       {/* Sidebar */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed lg:sticky top-0 left-0 z-50 w-64 h-dvh shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden pt-safe pb-safe transition-transform duration-200 lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div>
-          <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-              <svg
-                width="24"
-                height="24"
-                viewBox="0 0 28 28"
-                fill="none"
-                aria-hidden="true"
-                className="text-emerald-700 dark:text-emerald-400 shrink-0"
-              >
-                <rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" strokeWidth="2" />
-                <path
-                  d="M9 18L14 8L19 18M11 15H17"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                WireGate
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label={t('app.closeMenu')}
-              className="lg:hidden p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded"
+        <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 28 28"
+              fill="none"
+              aria-hidden="true"
+              className="text-emerald-700 dark:text-emerald-400 shrink-0"
             >
-              <X className="w-4 h-4" />
-            </button>
+              <rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" strokeWidth="2" />
+              <path
+                d="M9 18L14 8L19 18M11 15H17"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              WireGate
+            </span>
           </div>
-
-          <nav className="p-3 space-y-1" aria-label={t('app.mainNavigation')}>
-            {navItems.map((item) => {
-              const isActive = activeView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveView(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    isActive
-                      ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label={t('app.closeMenu')}
+            className="lg:hidden p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* User Profile & Actions Footer */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+        <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1" aria-label={t('app.mainNavigation')}>
+          {navItems.map((item) => {
+            const isActive = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveView(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  isActive
+                    ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* User Profile & Actions Footer (always pinned bottom-left) */}
+        <div className="shrink-0 p-3.5 sm:p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-white dark:bg-slate-900">
           <div className="flex items-center gap-3 min-w-0">
             {currentUser.photoURL ? (
               <img
@@ -786,6 +824,7 @@ export default function App() {
             </div>
           </div>
 
+          <PWAInstallButton className="w-full" />
           <ThemeSwitcher className="w-full" />
           <LanguageSwitcher className="w-full" />
 
@@ -814,14 +853,14 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 flex items-center justify-between gap-8 shrink-0">
+      <div className="flex-1 min-w-0 flex flex-col pb-safe">
+        <header className="sticky top-0 z-30 min-h-16 pt-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label={t('app.openMenu')}
-              className="lg:hidden p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden p-2 -ml-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -834,21 +873,24 @@ export default function App() {
             </div>
           </div>
 
-          {((activeView === 'my-clients' && canManageOwnClients) ||
-            (activeView === 'all-clients' && canManageAllClients)) && (
-            <button
-              type="button"
-              onClick={() => setCreateModalOpen(true)}
-              disabled={activeView === 'my-clients' && myQuotaReached}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 dark:bg-emerald-600 rounded-lg hover:bg-emerald-800 dark:hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t('app.newConnection')}</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact className="hidden sm:inline-flex" />
+            {((activeView === 'my-clients' && canManageOwnClients) ||
+              (activeView === 'all-clients' && canManageAllClients)) && (
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(true)}
+                disabled={activeView === 'my-clients' && myQuotaReached}
+                className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-emerald-700 dark:bg-emerald-600 rounded-lg hover:bg-emerald-800 dark:hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('app.newConnection')}</span>
+              </button>
+            )}
+          </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
           {currentUser.mustChangePassword && !pwBannerDismissed && (
             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
@@ -882,6 +924,13 @@ export default function App() {
               server={serverSettings}
               loading={clientsLoading}
               canManage={canManageOwnClients}
+              selectableGateways={memberSelectableGateways}
+              canSelectGateway={canUserPickOwnGateway}
+              allowDirectGatewayOverride={canAssignGateway}
+              onChangeGateway={async (c, gatewayId) => {
+                await updateClient(c.id, { internetGatewayId: gatewayId });
+                await loadWorkspaceData(currentUser);
+              }}
               onOpenCreate={() => setCreateModalOpen(true)}
               onOpenQr={(c) => setQrClient(c)}
               onOpenEdit={(c) => setEditClient(c)}
@@ -909,6 +958,13 @@ export default function App() {
               server={serverSettings}
               loading={clientsLoading}
               canManage={canManageAllClients}
+              selectableGateways={gatewaySummaries}
+              canSelectGateway={canAssignGateway}
+              allowDirectGatewayOverride={canAssignGateway}
+              onChangeGateway={async (c, gatewayId) => {
+                await updateClient(c.id, { internetGatewayId: gatewayId });
+                await loadWorkspaceData(currentUser);
+              }}
               onOpenCreate={() => setCreateModalOpen(true)}
               onOpenQr={(c) => setQrClient(c)}
               onOpenEdit={(c) => setEditClient(c)}
@@ -927,6 +983,13 @@ export default function App() {
             />
           )}
 
+          {activeView === 'gateways' && canManageGateways && (
+            <GatewaysView
+              server={serverSettings}
+              onGatewaysChanged={() => loadWorkspaceData(currentUser)}
+            />
+          )}
+
           {activeView === 'firewall' && canManageFirewall && (
             <FirewallView
               clients={allClients}
@@ -940,6 +1003,7 @@ export default function App() {
               users={allUsers}
               invites={invites}
               groups={groups}
+              gateways={gatewaySummaries}
               currentUser={currentUser}
               server={serverSettings}
               defaultLimit={serverSettings.defaultConnectionLimit}
@@ -1076,6 +1140,9 @@ export default function App() {
         currentUser={currentUser}
         allUsers={canManageAllClients ? allUsers : [currentUser]}
         clients={canManageAllClients ? allClients : myClients}
+        gateways={canAssignGateway ? gatewaySummaries : memberSelectableGateways}
+        canAssignGateway={canUserPickOwnGateway}
+        allowDirectGatewayOverride={canAssignGateway}
         server={serverSettings}
         allowTargetUserSelect={canManageAllClients}
         onCreate={async (payload) => {
@@ -1093,6 +1160,7 @@ export default function App() {
             ipv6RoutedSubnets: payload.ipv6RoutedSubnets,
             assignIpv6Subnet: payload.assignIpv6Subnet,
             ipv6SubnetPrefixLength: payload.ipv6SubnetPrefixLength,
+            internetGatewayId: payload.internetGatewayId,
           });
           setQrClient(created);
           await loadWorkspaceData(currentUser);
@@ -1109,6 +1177,15 @@ export default function App() {
         client={editClient}
         isAdmin={canManageAllClients}
         allUsers={canManageAllClients ? allUsers : [currentUser]}
+        gateways={canAssignGateway ? gatewaySummaries : memberSelectableGateways}
+        canAssignGateway={
+          canAssignGateway ||
+          (Boolean(editClient) &&
+            editClient!.ownerId === currentUser.uid &&
+            canSelectOwnGateway &&
+            memberSelectableGateways.length > 0)
+        }
+        allowDirectGatewayOverride={canAssignGateway}
         canRequestIpv4Subnets={canRequestSubnets}
         maxIpv4SubnetPrefix={currentUser.maxIpv4SubnetPrefix ?? null}
         maxIpv6SubnetPrefix={currentUser.maxIpv6SubnetPrefix ?? null}

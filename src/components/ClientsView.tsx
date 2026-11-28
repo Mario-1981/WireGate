@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  Globe,
   Pencil,
   Plus,
   QrCode,
@@ -19,7 +20,9 @@ import {
   triggerFileDownload,
 } from '../lib/wireguard';
 import {
+  GATEWAY_DIRECT_OVERRIDE,
   hasPermission,
+  type InternetGatewaySummary,
   type ServerSettings,
   type UserProfile,
   type WireGuardClient,
@@ -33,6 +36,10 @@ interface ClientsViewProps {
   server: ServerSettings;
   loading: boolean;
   canManage?: boolean;
+  selectableGateways?: InternetGatewaySummary[];
+  canSelectGateway?: boolean;
+  allowDirectGatewayOverride?: boolean;
+  onChangeGateway?: (client: WireGuardClient, gatewayId: string | null) => Promise<void>;
   onOpenCreate: () => void;
   onOpenQr: (client: WireGuardClient) => void;
   onOpenEdit: (client: WireGuardClient) => void;
@@ -49,6 +56,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   server,
   loading,
   canManage = true,
+  selectableGateways = [],
+  canSelectGateway = false,
+  allowDirectGatewayOverride = false,
+  onChangeGateway,
   onOpenCreate,
   onOpenQr,
   onOpenEdit,
@@ -65,6 +76,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [reassigningId, setReassigningId] = useState<string | null>(null);
   const [reassignTargetUid, setReassignTargetUid] = useState<string>('');
   const [reassignError, setReassignError] = useState<string | null>(null);
+  const [gatewayError, setGatewayError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const filteredClients = useMemo(() => {
@@ -79,6 +91,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         c.ipv4Address.toLowerCase().includes(q) ||
         (c.ipv4RoutedSubnets || '').toLowerCase().includes(q) ||
         (c.ipv6RoutedSubnets || '').toLowerCase().includes(q) ||
+        (c.effectiveInternetGatewayName || '').toLowerCase().includes(q) ||
         c.publicKey.toLowerCase().includes(q) ||
         c.ownerEmail.toLowerCase().includes(q) ||
         c.ownerName.toLowerCase().includes(q)
@@ -162,6 +175,22 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     }
   };
 
+  const handleGatewayQuickChange = async (client: WireGuardClient, nextValue: string) => {
+    if (!onChangeGateway) return;
+    const normalizedNext = nextValue || null;
+    const currentVal = client.internetGatewayId || null;
+    if (normalizedNext === currentVal) return;
+    setBusyId(client.id);
+    setGatewayError(null);
+    try {
+      await onChangeGateway(client, normalizedNext);
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : t('errors.unexpected'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const canQuickReassign = mode === 'all' && canManage && Boolean(onReassignOwner) && allUsers.length > 1;
 
   return (
@@ -234,6 +263,20 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           <p className="text-sm text-amber-900 dark:text-amber-200">
             {t('clients.quotaReached', { limit: currentUser.maxConnections })}
           </p>
+        </div>
+      )}
+
+      {gatewayError && (
+        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 rounded-xl px-5 py-3 flex items-center justify-between gap-3">
+          <p className="text-sm text-red-800 dark:text-red-200">{gatewayError}</p>
+          <button
+            type="button"
+            onClick={() => setGatewayError(null)}
+            aria-label={t('clientModals.close')}
+            className="p-1 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 rounded cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -467,6 +510,87 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                           <div className="text-emerald-800 dark:text-emerald-400 mt-0.5">
                             {t('clients.subnetPrefix', { subnets: client.ipv6RoutedSubnets })}
                           </div>
+                        )}
+                        {canSelectGateway &&
+                        onChangeGateway &&
+                        selectableGateways.length > 0 &&
+                        (mode === 'all' || client.ownerId === currentUser.uid) ? (
+                          <div className="mt-1.5 flex items-center gap-1.5 font-sans">
+                            <Globe className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400 shrink-0" />
+                            <select
+                              aria-label={t('clients.gatewaySelectAria', { name: client.name })}
+                              value={client.internetGatewayId || ''}
+                              disabled={isBusy}
+                              onChange={(e) => void handleGatewayQuickChange(client, e.target.value)}
+                              title={
+                                client.effectiveInternetGatewayName
+                                  ? t('clients.gatewayTooltip', {
+                                      name: client.effectiveInternetGatewayName,
+                                      source: t(
+                                        `clients.gatewaySource.${client.effectiveInternetGatewaySource || 'default'}`
+                                      ),
+                                    })
+                                  : t('clients.gatewaySelectTooltip')
+                              }
+                              className="max-w-[205px] px-2 py-0.5 text-[11px] font-medium bg-sky-50/70 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 border border-sky-200 dark:border-sky-800/70 rounded-md focus:outline-none focus:border-emerald-700 dark:focus:border-emerald-500 disabled:opacity-50 cursor-pointer"
+                            >
+                              <option value="">
+                                {client.effectiveInternetGatewayName &&
+                                client.effectiveInternetGatewaySource !== 'client'
+                                  ? t('clients.gatewaySelectInherited', {
+                                      name: client.effectiveInternetGatewayName,
+                                    })
+                                  : t('clients.gatewaySelectDefault')}
+                              </option>
+                              {allowDirectGatewayOverride && (
+                                <option value={GATEWAY_DIRECT_OVERRIDE}>
+                                  {t('clients.gatewaySelectDirect')}
+                                </option>
+                              )}
+                              {client.internetGatewayId &&
+                                (client.internetGatewayId === GATEWAY_DIRECT_OVERRIDE
+                                  ? !allowDirectGatewayOverride
+                                  : !selectableGateways.some(
+                                      (gw) => gw.id === client.internetGatewayId
+                                    )) && (
+                                  <option value={client.internetGatewayId}>
+                                    {client.internetGatewayId === GATEWAY_DIRECT_OVERRIDE
+                                      ? t('clients.gatewaySelectDirect')
+                                      : client.effectiveInternetGatewayName ||
+                                        client.internetGatewayId}
+                                  </option>
+                                )}
+                              {selectableGateways.map((gw) => (
+                                <option key={gw.id} value={gw.id}>
+                                  {gw.name}
+                                  {!gw.enabled ? ` (${t('gateways.statusDisabled')})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          client.effectiveInternetGatewayName && (
+                            <div className="mt-1">
+                              <span
+                                title={t('clients.gatewayTooltip', {
+                                  name: client.effectiveInternetGatewayName,
+                                  source: t(
+                                    `clients.gatewaySource.${client.effectiveInternetGatewaySource || 'default'}`
+                                  ),
+                                })}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 font-sans text-[11px] font-medium bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800/70 rounded"
+                              >
+                                <Globe className="w-3 h-3 shrink-0" />
+                                <span>{client.effectiveInternetGatewayName}</span>
+                                {client.effectiveInternetGatewaySource &&
+                                  client.effectiveInternetGatewaySource !== 'default' && (
+                                    <span className="text-[10px] opacity-80">
+                                      ({t(`clients.gatewaySource.${client.effectiveInternetGatewaySource}`)})
+                                    </span>
+                                  )}
+                              </span>
+                            </div>
+                          )
                         )}
                       </td>
 

@@ -9,6 +9,7 @@ import type {
   StoredAuthConfig,
   StoredClient,
   StoredFirewallConfig,
+  StoredInternetGateway,
   StoredInvite,
   StoredIpPool,
   StoredServerSecrets,
@@ -45,6 +46,7 @@ export interface DatabaseRecordCounts {
   users: number;
   invites: number;
   clients: number;
+  internetGateways?: number;
   apiTokens: number;
   auditLogs: number;
   firewallRules: number;
@@ -119,6 +121,7 @@ const META_KEYS = [
   'authConfig',
   'ipPool',
   'firewall',
+  'internetGateways',
 ] as const;
 
 type MetaKey = (typeof META_KEYS)[number];
@@ -166,6 +169,7 @@ export function countDatabaseRecords(db: WireGateDatabase): DatabaseRecordCounts
     users: Array.isArray(db.users) ? db.users.length : 0,
     invites: Array.isArray(db.invites) ? db.invites.length : 0,
     clients: Array.isArray(db.clients) ? db.clients.length : 0,
+    internetGateways: Array.isArray(db.internetGateways) ? db.internetGateways.length : 0,
     apiTokens: Array.isArray(db.apiTokens) ? db.apiTokens.length : 0,
     auditLogs: Array.isArray(db.auditLogs) ? db.auditLogs.length : 0,
     firewallRules: Array.isArray(db.firewall?.rules) ? db.firewall.rules.length : 0,
@@ -403,6 +407,8 @@ function ensureSqliteSchema(conn: DatabaseSync): void {
       max_connections INTEGER,
       max_ipv4_subnet_prefix INTEGER,
       max_ipv6_subnet_prefix INTEGER,
+      internet_gateway_id TEXT,
+      allowed_internet_gateway_ids TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -421,6 +427,7 @@ function ensureSqliteSchema(conn: DatabaseSync): void {
       can_request_ipv4_subnets INTEGER,
       max_ipv4_subnet_prefix INTEGER,
       max_ipv6_subnet_prefix INTEGER,
+      internet_gateway_id TEXT,
       sso_provider TEXT NOT NULL,
       password_hash TEXT,
       password_salt TEXT,
@@ -468,6 +475,7 @@ function ensureSqliteSchema(conn: DatabaseSync): void {
       dns TEXT NOT NULL,
       persistent_keepalive INTEGER NOT NULL DEFAULT 25,
       notes TEXT NOT NULL DEFAULT '',
+      internet_gateway_id TEXT,
       transfer_rx INTEGER NOT NULL DEFAULT 0,
       transfer_tx INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
@@ -497,6 +505,18 @@ function ensureSqliteSchema(conn: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
   `);
+
+  // Idempotent column migrations for existing SQLite databases
+  const ensureSqliteColumn = (table: string, column: string, colDef: string) => {
+    const cols = conn.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${colDef}`);
+    }
+  };
+  ensureSqliteColumn('wg_groups', 'internet_gateway_id', 'TEXT');
+  ensureSqliteColumn('wg_groups', 'allowed_internet_gateway_ids', 'TEXT');
+  ensureSqliteColumn('wg_users', 'internet_gateway_id', 'TEXT');
+  ensureSqliteColumn('wg_clients', 'internet_gateway_id', 'TEXT');
 }
 
 function getSqliteConnection(sqlitePath: string): DatabaseSync {
@@ -549,6 +569,10 @@ function assembleDatabaseFromRows(
   const authConfig = metaMap.get('authConfig') as StoredAuthConfig | undefined;
   const ipPool = metaMap.get('ipPool') as StoredIpPool | undefined;
   const firewall = metaMap.get('firewall') as StoredFirewallConfig | undefined;
+  const rawGateways = metaMap.get('internetGateways');
+  const internetGateways: StoredInternetGateway[] = Array.isArray(rawGateways)
+    ? (rawGateways as StoredInternetGateway[])
+    : [];
 
   if (typeof sessionSecret !== 'string' || !serverSettings || !serverSecrets || !authConfig || !ipPool) {
     return null;
@@ -561,6 +585,17 @@ function assembleDatabaseFromRows(
       if (Array.isArray(parsed)) permissions = parsed as PermissionKey[];
     } catch {
       permissions = [];
+    }
+    let allowedInternetGatewayIds: string[] = [];
+    if (r.allowed_internet_gateway_ids !== null && r.allowed_internet_gateway_ids !== undefined) {
+      try {
+        const parsedGwIds = JSON.parse(String(r.allowed_internet_gateway_ids));
+        if (Array.isArray(parsedGwIds)) {
+          allowedInternetGatewayIds = parsedGwIds.filter((item): item is string => typeof item === 'string');
+        }
+      } catch {
+        allowedInternetGatewayIds = [];
+      }
     }
     return {
       id: String(r.id),
@@ -578,6 +613,11 @@ function assembleDatabaseFromRows(
         r.max_ipv6_subnet_prefix === null || r.max_ipv6_subnet_prefix === undefined
           ? null
           : Number(r.max_ipv6_subnet_prefix),
+      internetGatewayId:
+        r.internet_gateway_id === null || r.internet_gateway_id === undefined
+          ? null
+          : String(r.internet_gateway_id),
+      allowedInternetGatewayIds,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -607,6 +647,11 @@ function assembleDatabaseFromRows(
     }
     if (r.max_ipv6_subnet_prefix !== null && r.max_ipv6_subnet_prefix !== undefined) {
       user.maxIpv6SubnetPrefix = Number(r.max_ipv6_subnet_prefix);
+    }
+    if (r.internet_gateway_id !== null && r.internet_gateway_id !== undefined) {
+      user.internetGatewayId = String(r.internet_gateway_id);
+    } else {
+      user.internetGatewayId = null;
     }
     if (r.password_hash !== null && r.password_hash !== undefined) user.passwordHash = String(r.password_hash);
     if (r.password_salt !== null && r.password_salt !== undefined) user.passwordSalt = String(r.password_salt);
@@ -669,6 +714,10 @@ function assembleDatabaseFromRows(
     dns: String(r.dns),
     persistentKeepalive: Number(r.persistent_keepalive ?? 25),
     notes: String(r.notes || ''),
+    internetGatewayId:
+      r.internet_gateway_id === null || r.internet_gateway_id === undefined
+        ? null
+        : String(r.internet_gateway_id),
     transferRx: Number(r.transfer_rx ?? 0),
     transferTx: Number(r.transfer_tx ?? 0),
     createdAt: String(r.created_at),
@@ -702,6 +751,7 @@ function assembleDatabaseFromRows(
     users,
     invites,
     clients,
+    internetGateways,
     apiTokens,
     auditLogs,
     serverSettings,
@@ -782,6 +832,7 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
       authConfig: db.authConfig,
       ipPool: db.ipPool,
       firewall: db.firewall,
+      internetGateways: db.internetGateways || [],
     };
     for (const key of META_KEYS) {
       insertMeta.run(key, JSON.stringify(metaPayload[key]), now);
@@ -791,8 +842,8 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
       INSERT INTO wg_groups (
         id, sort_order, name, description, is_system, is_read_only,
         permissions_json, max_connections, max_ipv4_subnet_prefix, max_ipv6_subnet_prefix,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        internet_gateway_id, allowed_internet_gateway_ids, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     db.groups.forEach((g, idx) => {
       insertGroup.run(
@@ -806,6 +857,8 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
         g.maxConnections ?? null,
         g.maxIpv4SubnetPrefix ?? null,
         g.maxIpv6SubnetPrefix ?? null,
+        g.internetGatewayId ?? null,
+        JSON.stringify(g.allowedInternetGatewayIds || []),
         g.createdAt,
         g.updatedAt
       );
@@ -815,10 +868,10 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
       INSERT INTO wg_users (
         uid, sort_order, username, email, display_name, photo_url, role, group_id,
         status, max_connections, can_request_ipv4_subnets, max_ipv4_subnet_prefix,
-        max_ipv6_subnet_prefix, sso_provider, password_hash, password_salt,
+        max_ipv6_subnet_prefix, internet_gateway_id, sso_provider, password_hash, password_salt,
         must_change_password, terms_accepted_at, terms_accepted_version,
         last_login_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     db.users.forEach((u, idx) => {
       insertUser.run(
@@ -835,6 +888,7 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
         u.canRequestIpv4Subnets === undefined ? null : u.canRequestIpv4Subnets ? 1 : 0,
         u.maxIpv4SubnetPrefix ?? null,
         u.maxIpv6SubnetPrefix ?? null,
+        u.internetGatewayId ?? null,
         u.ssoProvider,
         u.passwordHash ?? null,
         u.passwordSalt ?? null,
@@ -877,8 +931,8 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
         id, sort_order, owner_id, owner_email, owner_name, name, enabled,
         host_offset, ipv4_address, ipv4_routed_subnets, ipv6_address, ipv6_routed_subnets,
         public_key, private_key, preshared_key, allowed_ips, dns,
-        persistent_keepalive, notes, transfer_rx, transfer_tx, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        persistent_keepalive, notes, internet_gateway_id, transfer_rx, transfer_tx, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     db.clients.forEach((c, idx) => {
       insertClient.run(
@@ -901,6 +955,7 @@ export function writeWireGateToSqlite(sqlitePath: string, db: WireGateDatabase):
         c.dns,
         c.persistentKeepalive,
         c.notes || '',
+        c.internetGatewayId ?? null,
         c.transferRx || 0,
         c.transferTx || 0,
         c.createdAt,
@@ -1080,6 +1135,8 @@ async function ensureMariaDbSchema(conn: PoolConnection | Pool): Promise<void> {
       max_connections INT NULL,
       max_ipv4_subnet_prefix INT NULL,
       max_ipv6_subnet_prefix INT NULL,
+      internet_gateway_id VARCHAR(128) NULL,
+      allowed_internet_gateway_ids TEXT NULL,
       created_at VARCHAR(40) NOT NULL,
       updated_at VARCHAR(40) NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -1098,6 +1155,7 @@ async function ensureMariaDbSchema(conn: PoolConnection | Pool): Promise<void> {
       can_request_ipv4_subnets TINYINT(1) NULL,
       max_ipv4_subnet_prefix INT NULL,
       max_ipv6_subnet_prefix INT NULL,
+      internet_gateway_id VARCHAR(128) NULL,
       sso_provider VARCHAR(64) NOT NULL,
       password_hash VARCHAR(255) NULL,
       password_salt VARCHAR(255) NULL,
@@ -1145,6 +1203,7 @@ async function ensureMariaDbSchema(conn: PoolConnection | Pool): Promise<void> {
       dns VARCHAR(255) NOT NULL,
       persistent_keepalive INT NOT NULL DEFAULT 25,
       notes TEXT NOT NULL,
+      internet_gateway_id VARCHAR(128) NULL,
       transfer_rx BIGINT NOT NULL DEFAULT 0,
       transfer_tx BIGINT NOT NULL DEFAULT 0,
       created_at VARCHAR(40) NOT NULL,
@@ -1177,6 +1236,27 @@ async function ensureMariaDbSchema(conn: PoolConnection | Pool): Promise<void> {
 
   for (const sql of ddlStatements) {
     await conn.execute(sql);
+  }
+
+  // Idempotent column migrations for existing MariaDB databases
+  const migrateColumns: Array<{ table: string; column: string; colDef: string }> = [
+    { table: 'wg_groups', column: 'internet_gateway_id', colDef: 'VARCHAR(128) NULL' },
+    { table: 'wg_groups', column: 'allowed_internet_gateway_ids', colDef: 'TEXT NULL' },
+    { table: 'wg_users', column: 'internet_gateway_id', colDef: 'VARCHAR(128) NULL' },
+    { table: 'wg_clients', column: 'internet_gateway_id', colDef: 'VARCHAR(128) NULL' },
+  ];
+  for (const { table, column, colDef } of migrateColumns) {
+    try {
+      const [colRows] = await conn.query<RowDataPacket[]>(
+        'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        [table, column]
+      );
+      if (colRows.length === 0) {
+        await conn.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${colDef}`);
+      }
+    } catch {
+      // Ignore if column already exists or schema check unsupported
+    }
   }
 }
 
@@ -1241,6 +1321,7 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
       authConfig: db.authConfig,
       ipPool: db.ipPool,
       firewall: db.firewall,
+      internetGateways: db.internetGateways || [],
     };
     for (const key of META_KEYS) {
       await conn.execute(
@@ -1255,8 +1336,8 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
         `INSERT INTO wg_groups (
           id, sort_order, name, description, is_system, is_read_only,
           permissions_json, max_connections, max_ipv4_subnet_prefix, max_ipv6_subnet_prefix,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          internet_gateway_id, allowed_internet_gateway_ids, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           g.id,
           idx,
@@ -1268,6 +1349,8 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
           g.maxConnections ?? null,
           g.maxIpv4SubnetPrefix ?? null,
           g.maxIpv6SubnetPrefix ?? null,
+          g.internetGatewayId ?? null,
+          JSON.stringify(g.allowedInternetGatewayIds || []),
           g.createdAt,
           g.updatedAt,
         ]
@@ -1280,10 +1363,10 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
         `INSERT INTO wg_users (
           uid, sort_order, username, email, display_name, photo_url, role, group_id,
           status, max_connections, can_request_ipv4_subnets, max_ipv4_subnet_prefix,
-          max_ipv6_subnet_prefix, sso_provider, password_hash, password_salt,
+          max_ipv6_subnet_prefix, internet_gateway_id, sso_provider, password_hash, password_salt,
           must_change_password, terms_accepted_at, terms_accepted_version,
           last_login_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           u.uid,
           idx,
@@ -1298,6 +1381,7 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
           u.canRequestIpv4Subnets === undefined ? null : u.canRequestIpv4Subnets ? 1 : 0,
           u.maxIpv4SubnetPrefix ?? null,
           u.maxIpv6SubnetPrefix ?? null,
+          u.internetGatewayId ?? null,
           u.ssoProvider,
           u.passwordHash ?? null,
           u.passwordSalt ?? null,
@@ -1344,8 +1428,8 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
           id, sort_order, owner_id, owner_email, owner_name, name, enabled,
           host_offset, ipv4_address, ipv4_routed_subnets, ipv6_address, ipv6_routed_subnets,
           public_key, private_key, preshared_key, allowed_ips, dns,
-          persistent_keepalive, notes, transfer_rx, transfer_tx, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          persistent_keepalive, notes, internet_gateway_id, transfer_rx, transfer_tx, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           c.id,
           idx,
@@ -1366,6 +1450,7 @@ export async function writeWireGateToMariaDb(pool: Pool, db: WireGateDatabase): 
           c.dns,
           c.persistentKeepalive,
           c.notes || '',
+          c.internetGatewayId ?? null,
           c.transferRx || 0,
           c.transferTx || 0,
           c.createdAt,
