@@ -7,6 +7,7 @@
 [![WireGuard](https://img.shields.io/badge/WireGuard-IPv4%20%2B%20IPv6%20NAT66-88171a?style=flat-square)](#ipv6-ula-subnets-6456--nat66)
 [![Auth](https://img.shields.io/badge/Auth-Local%20%2B%20OIDC%20SSO-0f172a?style=flat-square)](#authentication-local--openid-connect)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20DE%20%2B%20Custom%20JSON-6366f1?style=flat-square)](#languages--custom-json-translations)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](./LICENSE)
 
 ---
 
@@ -206,6 +207,7 @@ Save the file and reload the browser. WireGate applies the recovery action autom
 ```text
 ├── .github/workflows/
 │   └── docker-publish.yml     # Multi-arch (amd64/arm64) GHCR build pipeline
+├── LICENSE                    # MIT License
 ├── Dockerfile                 # Multi-stage build (Node 22 + wireguard-tools + iptables)
 ├── docker-compose.yml         # Local-build dual-stack Compose setup
 ├── docker-compose.ghcr.yml    # Zero-build Compose setup using GHCR image
@@ -222,3 +224,10 @@ Save the file and reload the browser. WireGate applies the recovery action autom
 ├── data/                      # Persistent runtime data, wiregate.yaml & custom locales/
 └── wireguard/                 # Mounted /etc/wireguard directory for Docker
 ```
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for full details.
+
